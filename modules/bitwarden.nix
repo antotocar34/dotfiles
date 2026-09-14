@@ -14,6 +14,7 @@
       # TODO startup rbw-agent with a service
       home.packages = [
         acpkgs.age-plugin-pwmgr
+        pkgs.age-plugin-se
       ];
 
       home.sessionVariables =
@@ -49,7 +50,7 @@
             pinentry = pinentryPlatformAppropriate;
             lock_timeout = 60 * 30;
             email = "nunyaa7676@gmail.com";
-            base_url = "https://vault.bitwarden.eu";
+            base_url = "https://api.bitwarden.eu";
             enable_pin = true;
             pin_enable = true;
             age_identity_file_path = hardware_bound_key;
