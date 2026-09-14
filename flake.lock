@@ -6,11 +6,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1789393011,
-        "narHash": "sha256-2PweUeco7qzn42QIiolHYTvYSB1V+BuCPsO4CAJLxU4=",
+        "lastModified": 1789397497,
+        "narHash": "sha256-ITYrBRkYIl1FJy9AQMwUc0UhSgl7rOJnGUHxgl0xcCs=",
         "owner": "antotocar34",
         "repo": "acpkgs",
-        "rev": "f90b270114cf590be9d3679462c4c93d2eff3642",
+        "rev": "931077ca4755f37fa3cb44d39c8d10997abe1f43",
         "type": "github"
       },
       "original": {
