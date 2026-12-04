@@ -30,7 +30,9 @@ get_ssh:
 
 switch:
     #!/usr/bin/env bash
-    GIT_SSH_COMMAND="ssh -i ~/.ssh/github" NIXPKGS_ALLOW_UNFREE=1 home-manager switch -b old_version --impure --flake .#$HOSTNAME
+    # Hosts with a machine-bound key (Secure Enclave / TPM) get it from ~/.ssh/config.
+    [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
+    NIXPKGS_ALLOW_UNFREE=1 home-manager switch -b old_version --impure --flake .#$HOSTNAME
     # @just diff || exit 0
 
 build:
