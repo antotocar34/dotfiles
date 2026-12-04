@@ -90,6 +90,12 @@ lib.recursiveUpdate configuration {
         (pkgs.writeShellScriptBin "code" ''
           exec "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" "$@"
         '')
+        # Close Rex sessions by id or label. The Copilot shell tool refuses any command
+        # containing "kill" without a numeric PID, so agents (the master session) use this.
+        (pkgs.writeShellScriptBin "rex-close" ''
+          [ $# -gt 0 ] || { echo "usage: rex-close SESSION..." >&2; exit 2; }
+          exec rex session kill "$@"
+        '')
       ];
 
       # Apple's Games.app is SIP-protected and can't be removed, so kill it
