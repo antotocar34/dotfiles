@@ -31,4 +31,14 @@ in
     };
     excludeShellChecks = [ "SC2016" ];
   };
+
+  # copilot and tmux are taken from PATH so the user's installed versions are used.
+  copilot-sessions = pkgs.writeShellApplication {
+    name = "copilot-sessions";
+    runtimeInputs = with pkgs; [ coreutils gnused gawk python3 ];
+    text = builtins.replaceStrings
+      [ "@SUBAGENT_EXPORT@" ]
+      [ "${./copilot-subagent-export.py}" ]
+      (builtins.readFile ./copilot-sessions.sh);
+  };
 }

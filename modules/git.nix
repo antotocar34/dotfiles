@@ -39,6 +39,17 @@
 
         settings.user.name = info.name;
         settings.user.email = info.email;
+
+        # Use the work identity for any repo under ~/work/.
+        includes = [
+          {
+            condition = "gitdir:~/work/";
+            contents.user = {
+              name = info.name;
+              email = info.workEmail;
+            };
+          }
+        ];
       };
 
       programs.delta = {

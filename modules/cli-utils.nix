@@ -59,6 +59,7 @@
         rclone
         # mypkgs.rclone-backup
         mypkgs.ask
+        mypkgs.copilot-sessions
         jq
         just
         pirate-get
@@ -84,6 +85,24 @@
 
       programs = {
 
+        # Global ripgrep config (also read by Copilot CLI's grep tool, which runs ripgrep):
+        # cap long lines and skip huge files so one match in a 60 MB single-line JSON
+        # can't flood the output. `rg -M 0` lifts the line cap for a single search.
+        ripgrep = {
+          enable = true;
+          arguments = [
+            "--max-columns=300"
+            "--max-columns-preview"
+            "--max-filesize=20M"
+          ];
+        };
+
+        # hm-session-vars is sourced once per login, so already-running tmux servers
+        # would otherwise miss RIPGREP_CONFIG_PATH.
+        bash.initExtra = ''
+          export RIPGREP_CONFIG_PATH="${config.home.sessionVariables.RIPGREP_CONFIG_PATH}"
+        '';
+
         bat = {
           enable = true;
           config.theme = "Nord";
@@ -96,12 +115,15 @@
           keyMode = "vi";
           newSession = true;
           shortcut = "k";
+          shell = "${pkgs.bash}/bin/bash";
           extraConfig = builtins.readFile ../homedir/.tmux.conf;
         };
 
         fzf = {
           enable = true;
           enableBashIntegration = true;
+          historyWidget.command = "";
+          
         };
 
         atuin =

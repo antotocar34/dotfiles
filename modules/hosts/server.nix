@@ -15,6 +15,7 @@ let
     homeManagerModules = [
       "base"
       "cli"
+      "agents"
     ];
     isDesktop = false;
     isNixos = false;

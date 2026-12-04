@@ -10,8 +10,12 @@
       programs.bash = {
         enable = true;
         enableCompletion = true;
-        profileExtra = lib.readFile ../homedir/.extra_profile;
-        initExtra = lib.readFile ../homedir/.bashrc;
+        profileExtra = lib.readFile ../homedir/.extra_profile +
+        ''
+        export SHELL=${pkgs.bash}/bin/bash
+        export CLI_SYMBOL=${lib.escapeShellArg host.extras.symbol}
+        '';
+        initExtra = lib.readFile ../homedir/.bashrc; 
         bashrcExtra = lib.mkAfter (
           ''
             . <(cat ${../homedir/.config/bash_shortcuts}/*.bash)

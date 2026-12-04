@@ -100,3 +100,94 @@ repl:
 populate_server:
   echo $(whoami) > modules/hosts/.server.user
   echo $(hostname) > modules/hosts/.server.hostname
+
+debug_agenix:
+    #!/usr/bin/env bash
+    set -uo pipefail
+
+    SECRETS_DIR="modules/private/_secrets"
+
+    echo "=== Age Plugins ==="
+    for plugin in age-plugin-se age-plugin-pwmgr; do
+      if command -v "$plugin" &>/dev/null; then
+        echo "  ✓ $plugin ($(which "$plugin"))"
+      else
+        echo "  ✗ $plugin (not in PATH)"
+      fi
+    done
+
+    echo ""
+    echo "=== Identity Files ==="
+    # Paths configured in macbookpro.nix / macbookpro host module
+    CONFIGURED=(
+      "$HOME/.ssh/age.mac.noauth"
+      "$HOME/.ssh/age_se_no_pass"
+    )
+    for path in "${CONFIGURED[@]}"; do
+      if [ -f "$path" ]; then
+        pubkey=$(age-keygen -y "$path" 2>/dev/null || echo "(plugin key — needs hardware)")
+        echo "  ✓ $path"
+        echo "    pub: $pubkey"
+      else
+        echo "  ✗ $path (MISSING)"
+      fi
+    done
+
+    echo ""
+    echo "Other age* files in ~/.ssh/:"
+    shopt -s nullglob
+    found=("$HOME"/.ssh/age*)
+    if [ ${#found[@]} -eq 0 ]; then
+      echo "  (none)"
+    else
+      for f in "${found[@]}"; do echo "  $f"; done
+    fi
+
+    echo ""
+    echo "=== Public Keys in keys.nix ==="
+    nix eval --raw --impure --expr \
+      "(builtins.concatStringsSep \"\n\" (import ./modules/private/_secrets/keys.nix))" 2>/dev/null \
+      | sed 's/^/  /' || echo "  (failed to evaluate keys.nix)"
+
+    echo ""
+    echo "=== Age Secret Files ==="
+    find "$SECRETS_DIR" -name "*.age" 2>/dev/null | sort | sed 's|^modules/private/_secrets/||' | while read -r f; do
+      echo "  $f"
+    done
+
+    echo ""
+    echo "=== Decryption Test ==="
+    echo "  (hardware-bound keys require Touch ID / Bitwarden unlock)"
+    for identity in "${CONFIGURED[@]}"; do
+      [ -f "$identity" ] || continue
+      echo "  Identity: $identity"
+      find "$SECRETS_DIR" -name "*.age" | sort | while read -r f; do
+        name=$(basename "$f")
+        if age --decrypt -i "$identity" "$f" > /dev/null 2>&1; then
+          echo "    ✓ $name"
+        else
+          echo "    ✗ $name"
+        fi
+      done
+    done
+
+    echo ""
+    echo "=== Deployed Secrets ==="
+    declare -A deployed=(
+      ["rbw_age_key"]="$HOME/.local/share/rbw_age_key"
+    )
+    for name in "${!deployed[@]}"; do
+      path="${deployed[$name]}"
+      if [ -f "$path" ]; then
+        info=$(ls -la "$path" | awk '{print $1, $5, "bytes"}')
+        echo "  ✓ $name → $path ($info)"
+      elif [ -L "$path" ]; then
+        target=$(readlink "$path")
+        echo "  ⚠ $name → $path (broken symlink → $target)"
+        echo "    run 'home-manager switch' to re-decrypt"
+      else
+        echo "  ✗ $name → $path (MISSING)"
+      fi
+    done
+
+
