@@ -86,7 +86,20 @@ lib.recursiveUpdate configuration {
         fi
       '';
 
+      # leaf (leaf.dipxsy.app) and its Rex plugin; bump in mypkgs/leaf, not `leaf upgrade`.
+      xdg.configFile."rex/init.lua".text =
+        let
+          leaf = pkgs.callPackage ../../mypkgs/leaf { };
+        in
+        ''
+          -- >>> leaf >>>
+          dofile("${leaf}/share/rex/plugins/leaf/init.lua").setup({ bin = { "${lib.getExe leaf}" } })
+          -- open: idle
+          -- <<< leaf <<<
+        '';
+
       home.packages = [
+        (pkgs.callPackage ../../mypkgs/leaf { })
         (pkgs.writeShellScriptBin "code" ''
           exec "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" "$@"
         '')
