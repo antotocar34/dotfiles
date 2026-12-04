@@ -16,6 +16,7 @@
           xclip # clipboard cli
           cntr # Nix build debugging helper
           mimeo
+          bashmount # needs cryptsetup, Linux-only
         ];
       });
     };
@@ -54,7 +55,6 @@
         unzip
         borgbackup
         bottom
-        bashmount
         httpie
         rclone
         # mypkgs.rclone-backup

@@ -16,6 +16,7 @@ let
       "base"
       "cli"
       "agents"
+      "work-server"
     ];
     isDesktop = false;
     isNixos = false;
