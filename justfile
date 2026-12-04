@@ -40,7 +40,8 @@ build:
     ARG=$(printf '%s\n' '{"x1carbon":"x1carbon","LONLTMC773WR0":"LONLTMC773WR0"}' \
     | jq --exit-status -r --arg h "$HOSTNAME" '.[$h]? // empty' \
     || echo "server")
-    GIT_SSH_COMMAND="ssh -i ~/.ssh/github" NIXPKGS_ALLOW_UNFREE=1 home-manager build -b old_version --flake .#$HOSTNAME
+    [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
+    NIXPKGS_ALLOW_UNFREE=1 home-manager build -b old_version --flake .#$HOSTNAME
 
 install_nix:
     sudo echo "trusted-users = root $(whoami)" >> /etc/nix/nix.conf
@@ -64,7 +65,9 @@ push_secrets:
    nix flake update private-secrets
 
 initialise_submodule:
-  GIT_SSH_COMMAND="ssh -i ~/.ssh/github" git submodule update --init --recursive
+  #!/usr/bin/env bash
+  [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
+  git submodule update --init --recursive
 
 update_secrets:
    git submodule foreach just force_update
