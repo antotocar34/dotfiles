@@ -17,7 +17,7 @@
             applicationShortcut = name: shortcut: "${shortcut} : ${focus name} || /usr/bin/env open -a ${name}";
           in
           ''
-            ${applicationShortcut "Kitty" "shift + cmd - return"}
+            ${applicationShortcut "Rex" "shift + cmd - return"}
             ${applicationShortcut "Slack" "shift + cmd - s"}
             ${applicationShortcut "Visual Studio Code" "shift + cmd - c"}
             ${applicationShortcut "Spotify" "shift + cmd - m"}
