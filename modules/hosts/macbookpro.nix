@@ -35,7 +35,7 @@ lib.recursiveUpdate configuration {
       ...
     }:
     {
-      age.identityPaths = lib.mkForce [ "${host.homedir}/.ssh/age_se_no_pass" ];
+      age.identityPaths = [ "${host.homedir}/.ssh/age_se_no_pass" ];
 
       # Machine-bound SSH key: a non-exportable Secure Enclave key with no prompt.
       # Created with `sc_auth create-ctk-identity -l ssh-macbook -k p-256-ne -t none`,
@@ -49,7 +49,7 @@ lib.recursiveUpdate configuration {
         in
         {
           "*" = {
-            identityFile = lib.mkForce se;
+            identityFile = se;
             SecurityKeyProvider = "/usr/lib/ssh-keychain.dylib";
           };
           "github" = {
@@ -57,12 +57,12 @@ lib.recursiveUpdate configuration {
             identitiesOnly = true;
           };
           "github.int.midasplayer.com" = {
-            identityFile = lib.mkForce se;
+            identityFile = se;
             identitiesOnly = true;
           };
-          "worker-bee".identityFile = lib.mkForce se;
-          "x1carbon".identityFile = lib.mkForce se;
-          "x1carbon.tn".identityFile = lib.mkForce se;
+          "worker-bee".identityFile = se;
+          "x1carbon".identityFile = se;
+          "x1carbon.tn".identityFile = se;
         };
 
       home.packages = [

@@ -16,11 +16,6 @@
           port = 22;
           hostname = "github.com";
           host = "github.com";
-          # identityFile = "~/.ssh/github";
-        };
-        "*" = {
-          identityFile = "~/.ssh/antoine";
-          # identitiesOnly = true;
         };
       };
       includes = [ "tmp_config" ];

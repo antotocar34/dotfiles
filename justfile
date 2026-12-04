@@ -1,37 +1,17 @@
 _default:
     @just --list
 
-# start from zero
-bootstrap: install_nix develop switch get_ssh 
+# start from zero. The private submodule is fetched over SSH, so first give the
+# machine a machine-bound key registered on GitHub (Secure Enclave: see
+# hosts/macbookpro.nix; TPM: see private/modules/work-server.nix).
+bootstrap: install_nix develop switch
 
 # get in a shell with home manager and rbw
 develop:
     nix --extra-experimental-features nix-command --extra-experimental-features flakes develop .
 
-# obtain ssh private keys for agenix and github
-get_ssh:
-    #!/usr/bin/env bash
-    set -e
-    umask 0066
-    rm ~/.config/rbw/config.json 2> /dev/null || true
-    mkdir -p ~/.config/rbw_bootstrap 2> /dev/null || true
-    mkdir -p ~/.ssh
-    touch ~/.config/rbw_bootstrap/config.json
-    export RBW_PROFILE=bootstrap
-    read -p "Enter bitwarden login email: " bitwarden_email
-    rbw config set email $bitwarden_email
-    rbw config set pinentry "$(which pinentry)"
-    rbw unlock
-    rbw get --full ssh.antoine.sk > ~/.ssh/antoine
-    rbw get --full ssh.github.sk > ~/.ssh/github
-    umask 0022
-    ssh-keygen -y -f ~/.ssh/antoine > ~/.ssh/antoine.pub
-    ssh-keygen -y -f ~/.ssh/github > ~/.ssh/github.pub
-
 switch:
     #!/usr/bin/env bash
-    # Hosts with a machine-bound key (Secure Enclave / TPM) get it from ~/.ssh/config.
-    [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
     NIXPKGS_ALLOW_UNFREE=1 home-manager switch -b old_version --impure --flake .#$HOSTNAME
     # @just diff || exit 0
 
@@ -40,7 +20,6 @@ build:
     ARG=$(printf '%s\n' '{"x1carbon":"x1carbon","LONLTMC773WR0":"LONLTMC773WR0"}' \
     | jq --exit-status -r --arg h "$HOSTNAME" '.[$h]? // empty' \
     || echo "server")
-    [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
     NIXPKGS_ALLOW_UNFREE=1 home-manager build -b old_version --flake .#$HOSTNAME
 
 install_nix:
@@ -65,8 +44,6 @@ push_secrets:
    nix flake update private-secrets
 
 initialise_submodule:
-  #!/usr/bin/env bash
-  [ -e ~/.ssh/github ] && export GIT_SSH_COMMAND="ssh -i ~/.ssh/github"
   git submodule update --init --recursive
 
 update_secrets:
