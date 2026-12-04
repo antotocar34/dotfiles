@@ -60,6 +60,9 @@
     nixgl.url = "github:guibou/nixGL";
     nixgl.inputs.nixpkgs.follows = "nixpkgs";
 
+    # Rex terminal multiplexer (the macOS app ships its own CLI; worker-bee runs the server from this).
+    rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+
     monaco-nf.url = "github:thep0y/monaco-nerd-font";
     monaco-nf.inputs.nixpkgs.follows = "nixpkgs";
   };

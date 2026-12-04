@@ -65,6 +65,27 @@ lib.recursiveUpdate configuration {
           "x1carbon.tn".identityFile = se;
         };
 
+      # Every terminal opened from the Rex app (tab, pane, window, session) starts a
+      # fresh Copilot session, leaving bash behind when it exits. Blocks created by
+      # the rex CLI or agents have no owner and are skipped. The per-block marker stops
+      # restored sessions and nested shells from starting it again.
+      # Opt out for one terminal with REX_NO_COPILOT=1.
+      programs.bash.initExtra = lib.mkAfter ''
+        if [[ $TERM_PROGRAM == rex && -n $REX_BLOCK && -z $REX_NO_COPILOT ]] && command -v rex >/dev/null; then
+          __rex_marks="''${XDG_STATE_HOME:-$HOME/.local/state}/rex-copilot"
+          __rex_mark="$__rex_marks/''${REX_BLOCK#block:}"
+          if [[ ! -e $__rex_mark ]]; then
+            mkdir -p "$__rex_marks" && : >"$__rex_mark"
+            find "$__rex_marks" -type f -mtime +30 -delete 2>/dev/null
+            __rex_owner=$(rex --timeout 2s do -e "local r = rex.session.describe_block{ block_id = '$REX_BLOCK' }; return r and r.block.owner or '''" 2>/dev/null)
+            if [[ $__rex_owner == *client:* ]]; then
+              copilot
+            fi
+          fi
+          unset __rex_marks __rex_mark __rex_owner
+        fi
+      '';
+
       home.packages = [
         (pkgs.writeShellScriptBin "code" ''
           exec "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" "$@"
