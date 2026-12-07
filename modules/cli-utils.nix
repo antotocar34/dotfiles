@@ -69,6 +69,7 @@
         cmus
         vifm
         htop
+        btop
 
         # Python
         uv
@@ -77,6 +78,23 @@
     {
 
       home.packages = cliPackages;
+
+      # Compact CPU + memory view for the rex-sysmon dashboard panes (`btop -c`).
+      # Read-only (nix store), so never save on exit.
+      xdg.configFile."btop/dashboard.conf".text = ''
+        shown_boxes = "cpu mem"
+        update_ms = 1500
+        save_config_on_exit = false
+        theme_background = false
+        rounded_corners = true
+        cpu_single_graph = false
+        show_uptime = true
+        check_temp = false
+        mem_graphs = true
+        show_swap = true
+        show_disks = false
+      '';
+
       home.sessionVariables = {
         FZF_DEFAULT_COMMAND = ''
           ag --hidden --ignore .cache --ignore .git --ignore .vim --ignore .local -l -g ""
