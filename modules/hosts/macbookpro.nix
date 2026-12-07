@@ -159,6 +159,14 @@ lib.recursiveUpdate configuration {
       '';
 
       # leaf (leaf.dipxsy.app) and its Rex plugin; bump in mypkgs/leaf, not `leaf upgrade`.
+      # The Rex server keeps the init.lua it loaded at startup (shortcuts point at store paths),
+      # so make it re-read the new one on every switch.
+      home.activation.rexConfigReload = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        rex="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+        if [ -x "$rex" ]; then
+          run "$rex" --autostart=false --timeout 5s config reload >/dev/null 2>&1 || true
+        fi
+      '';
       xdg.configFile."rex/init.lua".text =
         let
           leaf = pkgs.callPackage ../../mypkgs/leaf { };
