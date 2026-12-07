@@ -35,7 +35,7 @@ lib.recursiveUpdate configuration {
       ...
     }:
     let
-      # Show/stow two CPU+memory panes (laptop | worker-bee) below a Rex pane: run it again,
+      # Show/stow two CPU+memory panes (laptop above worker-bee) right of a Rex pane: run it again,
       # from any pane in that tab, to close them. Bound to ⌃⌘M in Rex (init.lua below).
       rexSysmon = pkgs.writeShellScriptBin "rex-sysmon" ''
         set -euo pipefail
@@ -60,9 +60,9 @@ lib.recursiveUpdate configuration {
           for b in $open; do rex block close "$b"; done
           exit 0
         fi
-        laptop=$(rex split -b "$anchor" --split=below --ratio 35 --label sysmon-laptop --focus=false --json -- \
+        laptop=$(rex split -b "$anchor" --split=right --ratio 40 --label sysmon-laptop --focus=false --json -- \
           ${lib.getExe pkgs.btop} -c "${host.homedir}/.config/btop/dashboard.conf" | $jq -r '.block_ids[0]')
-        rex split -b "$laptop" --split=right --label sysmon-worker-bee --focus=false -- /bin/sh -c \
+        rex split -b "$laptop" --split=below --label sysmon-worker-bee --focus=false -- /bin/sh -c \
           'while :; do /usr/bin/ssh -t -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 worker-bee "bash -lc \"exec btop -c ~/.config/btop/dashboard.conf\""; echo "worker-bee unreachable; retrying in 10s"; sleep 10; done' >/dev/null
       '';
     in
@@ -133,7 +133,7 @@ lib.recursiveUpdate configuration {
           rex.action{
             name = "sysmon_toggle",
             title = "System Monitor: Show / Stow",
-            description = "Toggle laptop and worker-bee CPU/memory panes below the focused pane.",
+            description = "Toggle laptop and worker-bee CPU/memory panes right of the focused pane.",
             category = "Sysmon",
             keywords = "btop cpu memory ram load dashboard worker-bee monitor",
             run = function(ctx)
