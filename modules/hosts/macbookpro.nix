@@ -68,19 +68,41 @@ lib.recursiveUpdate configuration {
         laptop=$(rex split -b "$anchor" --split=right --ratio 40 --label sysmon-laptop --focus=false --json -- \
           ${lib.getExe pkgs.btop} -c "${host.homedir}/.config/btop/dashboard.conf" | $jq -r '.block_ids[0]')
         rex split -b "$laptop" --split=below --label sysmon-worker-bee --focus=false -- /bin/sh -c \
-          'while :; do /usr/bin/ssh -t -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 worker-bee "bash -lc \"exec btop -c ~/.config/btop/dashboard.conf\""; echo "worker-bee unreachable; retrying in 10s"; sleep 10; done' >/dev/null
+          'while :; do WB_NO_WAKE=1 /usr/bin/ssh -t -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 worker-bee "bash -lc \"exec btop -c ~/.config/btop/dashboard.conf\""; clear; echo "worker-bee unreachable (asleep? wb-awake status / any ssh wakes it); retrying in 10s"; sleep 10; done' >/dev/null
       '';
       # ⌃⌘J: live rex-job queue on worker-bee (running / queued / finished, booked vs used).
       rexJobqView = pkgs.writeShellScript "rex-jobq-view" ''
         board=${./rex-jobq-board.py}
         printf '\033[?1049h\033[?25l'
         while :; do
-          out=$(/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=auto \
+          out=$(WB_NO_WAKE=1 /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=auto \
             -o ControlPath="$HOME/.ssh/cm-jobq-%C" -o ControlPersist=60 worker-bee "python3 - $(tput cols) $(tput lines)" < "$board" 2>&1) \
-            || out="worker-bee unreachable ($(date +%T)); retrying"
+            || out="worker-bee unreachable ($(date +%T)): $(PATH=$PATH:$HOME/.nix-profile/bin gcloud compute instances describe worker-bee \
+                 --zone europe-west1-d --project king-antoine-test-sandbox --format='value(status)' 2>/dev/null || echo 'off VPN?')
+          💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't."
           printf '\033[H\033[2J%s' "$out"
           sleep 5
         done
+      '';
+      # worker-bee sleeps when idle (wb-idle-check.sh); ssh to it wakes it (wb-ensure-up.sh).
+      wbEnsureUp = pkgs.writeShellScriptBin "wb-ensure-up" (builtins.readFile ./wb-ensure-up.sh);
+      wbAwake = pkgs.writeShellScriptBin "wb-awake" ''
+        set -euo pipefail
+        case "''${1:-4h}" in
+          -h|--help) echo "usage: wb-awake [DURATION (4h, 90m) | off | status]: keep worker-bee awake (wakes it now)" >&2; exit 2 ;;
+          status)
+            st=$(gcloud compute instances describe worker-bee --zone europe-west1-d --project king-antoine-test-sandbox --format='value(status)' 2>/dev/null || echo "?")
+            echo "worker-bee: $st"
+            [ "$st" = RUNNING ] && WB_NO_WAKE=1 ssh -o BatchMode=yes -o ConnectTimeout=5 worker-bee \
+              'cat ~/.wb-sleep/status; e=$(cat ~/.stay-awake 2>/dev/null); [ -n "$e" ] && [ "$e" -gt $(date +%s) ] && echo "wb-awake until $(date -d @$e)"; tail -n 3 ~/.wb-sleep/log 2>/dev/null' || true
+            exit 0 ;;
+          off) ssh -o BatchMode=yes worker-bee 'rm -f ~/.stay-awake'; echo "worker-bee: wb-awake cleared"; exit 0 ;;
+          *[0-9]h) secs=$(( ''${1%h} * 3600 )) ;;
+          *[0-9]m) secs=$(( ''${1%m} * 60 )) ;;
+          *) echo "wb-awake: duration like 4h or 90m" >&2; exit 2 ;;
+        esac
+        ${lib.getExe wbEnsureUp}
+        ssh -o BatchMode=yes worker-bee "echo \$(( \$(date +%s) + $secs )) > ~/.stay-awake; date -d @\$(cat ~/.stay-awake) '+worker-bee stays awake until %a %H:%M UTC'"
       '';
       rexJobq = mkRexToggle "rex-jobq" "jobq" ''
         rex split -b "$anchor" --split=right --ratio 40 --label jobq-worker-bee --focus=false -- ${rexJobqView} >/dev/null
@@ -113,6 +135,10 @@ lib.recursiveUpdate configuration {
             identitiesOnly = true;
           };
           "worker-bee".identityFile = se;
+          # Resume worker-bee before connecting if it auto-suspended (see wb-ensure-up.sh).
+          "wb-wake" = {
+            header = ''Match originalhost worker-bee exec "${lib.getExe wbEnsureUp}"'';
+          };
           "x1carbon".identityFile = se;
           "x1carbon.tn".identityFile = se;
         };
@@ -184,6 +210,8 @@ lib.recursiveUpdate configuration {
         (pkgs.callPackage ../../mypkgs/leaf { })
         rexSysmon
         rexJobq
+        wbEnsureUp
+        wbAwake
         (pkgs.writeShellScriptBin "code" ''
           exec "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" "$@"
         '')
@@ -223,6 +251,7 @@ lib.recursiveUpdate configuration {
           proj=$1 job=$2; shift 3
           H=antoine.carnec@worker-bee label="$proj-$job"
           case "$label" in *[!A-Za-z0-9._-]*) echo "rex-job: use only [A-Za-z0-9._-] in PROJECT/JOB" >&2; exit 2;; esac
+          ${lib.getExe wbEnsureUp}  # rex -S goes through the Rex tunnel, which doesn't wake it
           labels=$(rex -S "$H" ls | awk 'NR>1{print $1}')
           if grep -qxF "$label" <<<"$labels"; then
             echo "rex-job: a tab named $label already exists on worker-bee; pick another JOB name" >&2; exit 1
@@ -234,6 +263,16 @@ lib.recursiveUpdate configuration {
           echo "started $label on worker-bee (budget ''${mem}G/''${cpus}cpu; queues if the VM is fully booked); log: $dir/logs/$job.log"
         '')
       ];
+
+      # Have worker-bee up before the work day (it suspends itself when idle).
+      launchd.agents.wb-prewake = {
+        enable = true;
+        config = {
+          ProgramArguments = [ (lib.getExe wbEnsureUp) ];
+          StartCalendarInterval = map (d: { Weekday = d; Hour = 8; Minute = 30; }) [ 1 2 3 4 5 ];
+          StandardErrorPath = "${host.homedir}/Library/Logs/wb-prewake.log";
+        };
+      };
 
       # Apple's Games.app is SIP-protected and can't be removed, so kill it
       # whenever it launches (e.g. auto-opened when a controller connects).

@@ -174,6 +174,16 @@ out.append("mem booked %s %2d/%dG" % (bar(bm, MEM_BUDGET, bw, RED if bm > MEM_BU
 out.append("mem in use %s %4.1fG " % (bar(slice_rss, MEM_BUDGET, bw, C), slice_rss)
            + DIM + "(jobs %.1fG; overbook to %.0fG)" % (real, ob_lim) + R)
 out.append("cpu booked %s %2d/%d" % (bar(bc, CPU_BUDGET, bw, Y if bc >= CPU_BUDGET else G), bc, CPU_BUDGET))
+# Auto-sleep state from wb-idle-check.sh: "busy|idle|suspending|disabled EPOCH LIMIT_S REST".
+sl = rd(HOME + "/.wb-sleep/status").split(None, 3)
+dry = os.path.exists(HOME + "/.wb-sleep/dry-run")
+if sl and sl[0] == "busy" and len(sl) == 4:
+    out.append(DIM + ("sleep      awake: " + sl[3])[:W] + R)
+elif sl and sl[0] == "idle" and len(sl) == 4:
+    idle, lim = int(sl[3]), int(sl[2])
+    out.append((Y if idle > lim / 2 else DIM) + "sleep      idle %d min; suspends at %d min%s" % (idle // 60, lim // 60, " (dry-run)" if dry else "") + R)
+elif sl:
+    out.append(Y + "sleep      " + sl[0] + R)
 out.append("")
 
 lw = max(min(max([len(j["label"]) for j in running + queued + hist] + [10]), W - 34), 10)
