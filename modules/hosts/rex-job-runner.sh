@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Runs one rex-job job on worker-bee (copied to ~/.rex-job/runner.sh by rex-job on every launch).
-# Usage (from ~/PROJECT): runner.sh LABEL MEM_GB CPUS JOB   -- runs logs/JOB.cmd
+# Runs one rex-job job on worker-bee in the background (copied to ~/.rex-job/runner.sh by rex-job
+# on every launch; no Rex tab: the ⌃⌘J board lists jobs and opens a job's log on click).
+# Usage (from ~/PROJECT): runner.sh LABEL MEM_GB CPUS JOB   -- runs logs/JOB.cmd; the log starts
+# with logs/JOB.context (what the job is for, who launched it) and the command.
 #  1. Admission (memory): a job starts when either
 #       a) booked --mem of running jobs plus this one fits in BUDGET_MEM (26) GB, or
 #       b) overbooking: memory actually in use (user slice RSS, counting jobs started in the
@@ -12,9 +14,8 @@
 #     min(--cpus, free CPUs), queueing only if fewer than MIN_CPUS (2) are free.
 #  2. Enforcement: runs the job in a cgroup scope (MemoryMax, no swap, CPUQuota=granted CPUs)
 #     inside the user slice, so a job that outgrows its --mem is killed alone (rc=137).
-#  3. Exit: success closes the tab; failure keeps it (2 h idle) for inspection. Each finished
-#     job appends to ~/.rex-job/history.
-#  Queue/start messages go to logs/JOB.log as well as the tab, so agents' waiters see them.
+#  3. Exit: each finished job appends "JOB_DONE rc=N" to its log and a line to ~/.rex-job/history.
+#  Queue/start messages go to logs/JOB.log, so agents' waiters see them.
 set -o pipefail
 label=$1 mem=$2 cpus=$3 job=$4
 L=$HOME/.rex-job
@@ -24,13 +25,20 @@ SLICE_STAT=/sys/fs/cgroup/memory/user.slice/user-$(id -u).slice/memory.stat
 mkdir -p "$L/running" logs
 log=logs/$job.log
 : > "$log"
+{
+  echo "════ rex-job $label ════"
+  cat "logs/$job.context" 2>/dev/null
+  echo "cmd:     $(cat "logs/$job.cmd")"
+  echo "budget:  ${mem}G, ${cpus} cpu   submitted $(date '+%a %d %b %H:%M %Z')"
+  echo "──── output ────"
+} >> "$log"
 say() { echo "[rex-job] $*" | tee -a "$log"; }
 MIN_CPUS=2; [ "$cpus" -lt $MIN_CPUS ] && MIN_CPUS=$cpus
 
 if [ "$mem" -gt "$BUDGET_MEM" ]; then
   say "--mem ${mem}G exceeds the whole ${BUDGET_MEM}G budget; split the job or use fewer workers."
   echo "JOB_DONE rc=2" >> "$log"
-  exec bash
+  exit 2
 fi
 
 booked() {  # sum budgets of live jobs, dropping stale entries
@@ -81,16 +89,10 @@ sudo -n systemd-run --quiet --scope --slice="user-$(id -u).slice" --uid="$(id -u
   -- bash -c 'cd "$1" && . "logs/.$2.env" && exec bash "logs/$2.cmd"' _ "$PWD" "$job" 2>&1 | tee -a "$log"
 rc=$?
 rm -f "$L/running/$label" "logs/.$job.env"
-echo "JOB_DONE rc=$rc" >> "$log"
-echo "$label $rc $t0 $(date +%s) $mem $cpus $PWD/$log" >> "$L/history"   # shown by rex-jobq (⌃⌘J)
-if [ $rc -eq 0 ]; then rex session kill "$label"; exit 0; fi
-echo
 if [ $rc -eq 137 ]; then
-  echo "job killed (rc=137): most likely it exceeded its --mem ${mem}G budget. Measure peak memory on a small shard" \
+  say "job killed (rc=137): most likely it exceeded its --mem ${mem}G budget. Measure peak memory on a small shard" \
     "(/usr/bin/time -v ... | grep Maximum), then relaunch with a larger --mem or fewer workers."
 fi
-# Keep the failed tab for inspection, but close it after 2 h idle so tabs don't pile up;
-# the log and the history line (⌃⌘J queue view) keep the record.
-echo "job failed (rc=$rc); log: $PWD/$log. This tab closes after ${REX_JOB_KEEP_FAILED_H:-2} h idle."
-TMOUT=$(( ${REX_JOB_KEEP_FAILED_H:-2} * 3600 )) bash
-rex session kill "$label"
+echo "JOB_DONE rc=$rc" >> "$log"
+echo "$label $rc $t0 $(date +%s) $mem $cpus $PWD/$log" >> "$L/history"   # shown by rex-jobq (⌃⌘J)
+exit $rc

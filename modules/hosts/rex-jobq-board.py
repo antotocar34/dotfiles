@@ -1,6 +1,9 @@
 # Prints the rex-job queue on worker-bee (piped over ssh by rex-jobq; python3.8, stdlib only).
 # Usage: python3 - COLUMNS [ROWS] < rex-jobq-board.py
+# After the board it prints "\x1e" and a JSON list of [line, label, log] so the viewer
+# (rex-jobq-view.py) can open a job's log when its line is clicked.
 import glob
+import json
 import os
 import re
 import subprocess
@@ -54,6 +57,13 @@ def last_line(log):
         return ""
     lines = [x for x in lines if x and not x.startswith("JOB_DONE")]
     return lines[-1] if lines else ""
+
+
+def context(log):
+    for line in rd(log[:-4] + ".context").splitlines():
+        if line.startswith("context:"):
+            return line[8:].strip()
+    return ""
 
 
 def bar(used, total, width, color):
@@ -111,6 +121,11 @@ for j in running:
 
 # Queued: runner.sh processes without a ledger entry.
 booked_labels = {j["label"] for j in running}
+finished_at = {}  # label -> last finish time, to skip runners that finished but linger (old tab runners)
+for line in rd(L + "/history").splitlines()[-500:]:
+    p_ = line.split()
+    if len(p_) >= 4:
+        finished_at[p_[0]] = int(p_[3])
 queued = []
 for p in glob.glob("/proc/[0-9]*/cmdline"):
     a = rd(p).split("\0")
@@ -121,16 +136,19 @@ for p in glob.glob("/proc/[0-9]*/cmdline"):
         except OSError:
             continue
         log = "%s/logs/%s.log" % (cwd, a[5])
+        if finished_at.get(a[2], 0) >= started(pid):
+            continue
         q = last_line(log)
         if q.startswith("[rex-job] started") or "JOB_DONE" in rd(log)[-200:]:
             continue
-        queued.append(dict(label=a[2], mem=int(a[3]), cpus=int(a[4]), t0=started(pid)))
+        queued.append(dict(label=a[2], mem=int(a[3]), cpus=int(a[4]), t0=started(pid), log=log))
 
 hist = []
 for line in rd(L + "/history").splitlines()[-200:]:
     p = line.split()
     if len(p) >= 6:
-        hist.append(dict(label=p[0], rc=int(p[1]), t0=int(p[2]), t1=int(p[3]), mem=p[4], cpus=p[5]))
+        hist.append(dict(label=p[0], rc=int(p[1]), t0=int(p[2]), t1=int(p[3]), mem=p[4], cpus=p[5],
+                         log=p[6] if len(p) > 6 else ""))
 hist = [h for h in hist if time.time() - h["t1"] < 24 * 3600][-8:][::-1]
 
 # Heavy processes outside rex-job scopes (bypassed the queue).
@@ -166,70 +184,83 @@ slice_rss = int(st.get("total_rss", 0)) / 2**30
 eff = slice_rss + sum(j["mem"] for j in running if time.time() - j["t0"] < RECENT_S)
 ob_lim = MEM_BUDGET * OVERBOOK_PCT / 100
 
-out = []
+out = []  # (text, job or None)
+
+
+def add(text, job=None):
+    out.append((text, job))
+
 bw = max(min(W - 34, 30), 8)
-out.append(B + "worker-bee jobs" + R + DIM + "  %s   load %s  %d CPUs" % (time.strftime("%H:%M:%S"), load, os.cpu_count()) + R)
-out.append("mem booked %s %2d/%dG" % (bar(bm, MEM_BUDGET, bw, RED if bm > MEM_BUDGET else Y if bm == MEM_BUDGET else G), bm, MEM_BUDGET)
+add(B + "worker-bee jobs" + R + DIM + "  %s   load %s  %d CPUs" % (time.strftime("%H:%M:%S"), load, os.cpu_count()) + R)
+add("mem booked %s %2d/%dG" % (bar(bm, MEM_BUDGET, bw, RED if bm > MEM_BUDGET else Y if bm == MEM_BUDGET else G), bm, MEM_BUDGET)
            + (DIM + " overbooked" + R if bm > MEM_BUDGET else ""))
-out.append("mem in use %s %4.1fG " % (bar(slice_rss, MEM_BUDGET, bw, C), slice_rss)
+add("mem in use %s %4.1fG " % (bar(slice_rss, MEM_BUDGET, bw, C), slice_rss)
            + DIM + "(jobs %.1fG; overbook to %.0fG)" % (real, ob_lim) + R)
-out.append("cpu booked %s %2d/%d" % (bar(bc, CPU_BUDGET, bw, Y if bc >= CPU_BUDGET else G), bc, CPU_BUDGET))
+add("cpu booked %s %2d/%d" % (bar(bc, CPU_BUDGET, bw, Y if bc >= CPU_BUDGET else G), bc, CPU_BUDGET))
 # Auto-sleep state from wb-idle-check.sh: "busy|idle|suspending|disabled EPOCH LIMIT_S REST".
 sl = rd(HOME + "/.wb-sleep/status").split(None, 3)
 dry = os.path.exists(HOME + "/.wb-sleep/dry-run")
 if sl and sl[0] == "busy" and len(sl) == 4:
-    out.append(DIM + ("sleep      awake: " + sl[3])[:W] + R)
+    add(DIM + ("sleep      awake: " + sl[3])[:W] + R)
 elif sl and sl[0] == "idle" and len(sl) == 4:
     idle, lim = int(sl[3]), int(sl[2])
-    out.append((Y if idle > lim / 2 else DIM) + "sleep      idle %d min; suspends at %d min%s" % (idle // 60, lim // 60, " (dry-run)" if dry else "") + R)
+    add((Y if idle > lim / 2 else DIM) + "sleep      idle %d min; suspends at %d min%s" % (idle // 60, lim // 60, " (dry-run)" if dry else "") + R)
 elif sl:
-    out.append(Y + "sleep      " + sl[0] + R)
-out.append("")
+    add(Y + "sleep      " + sl[0] + R)
+add("")
 
 lw = max(min(max([len(j["label"]) for j in running + queued + hist] + [10]), W - 34), 10)
-out.append(B + G + "RUNNING (%d)" % len(running) + R)
+add(B + G + "RUNNING (%d)" % len(running) + R)
 if running:
-    out.append(DIM + "%-*s %11s %9s %5s" % (lw, "job", "mem use/bk", "cpu use/bk", "age") + R)
+    add(DIM + "%-*s %11s %9s %5s" % (lw, "job", "mem use/bk", "cpu use/bk", "age") + R)
 for j in sorted(running, key=lambda j: j["t0"]):
     rss = "%5.1f/%-2dG" % (j["rss"], j["mem"]) if j["rss"] is not None else "    ?/%-2dG" % j["mem"]
     cpu = "%4.1f/%-2d" % (j["cpu_used"], j["cpus"]) if j["cpu_used"] is not None else "   ?/%-2d" % j["cpus"]
     col = RED if j["rss"] and j["rss"] > 0.9 * j["mem"] else ""
-    out.append("%-*s %s%11s%s %9s %5s" % (lw, cut(j["label"], lw), col, rss, R, cpu, age(time.time() - j["t0"])))
+    add("%-*s %s%11s%s %9s %5s" % (lw, cut(j["label"], lw), col, rss, R, cpu, age(time.time() - j["t0"])), j)
+    cx = context(j["log"])
+    if cx:
+        add(C + DIM + "  ┊ " + cut(cx, W - 5) + R, j)
     ll = last_line(j["log"])
     if ll:
-        out.append(DIM + "  └ " + cut(ll, W - 5) + R)
+        add(DIM + "  └ " + cut(ll, W - 5) + R, j)
 if not running:
-    out.append(DIM + "  none" + R)
+    add(DIM + "  none" + R)
 
-out.append("")
-out.append(B + Y + "QUEUED (%d)" % len(queued) + R)
+add("")
+add(B + Y + "QUEUED (%d)" % len(queued) + R)
 for q in sorted(queued, key=lambda q: q["t0"]):
     fits = bm + q["mem"] <= MEM_BUDGET or (eff + q["mem"] <= ob_lim and bm + q["mem"] <= MAX_BOOKED)
     why = "mem" if not fits or q["mem"] + 2 > mem_avail else "cpu"
-    out.append("%-*s %3dG %2dcpu  waiting %s on %s" % (lw, cut(q["label"], lw), q["mem"], q["cpus"], age(time.time() - q["t0"]), why))
+    add("%-*s %3dG %2dcpu  waiting %s on %s" % (lw, cut(q["label"], lw), q["mem"], q["cpus"], age(time.time() - q["t0"]), why), q)
+    cx = context(q["log"])
+    if cx:
+        add(C + DIM + "  ┊ " + cut(cx, W - 5) + R, q)
 if not queued:
-    out.append(DIM + "  none" + R)
+    add(DIM + "  none" + R)
 
-out.append("")
-out.append(B + "FINISHED (24h)" + R)
+add("")
+add(B + "FINISHED (24h)" + R)
 for h in hist:
     ok = h["rc"] == 0
     mark = (G + "✓" if ok else RED + "✗") + R
     hint = "" if ok else (RED + "  OOM: over --mem" + R if h["rc"] == 137 else RED + "  failed" + R)
-    out.append("%s %-*s rc=%-3d %s  took %s%s" % (mark, lw - 2, cut(h["label"], lw - 2), h["rc"],
-                                                  time.strftime("%H:%M", time.localtime(h["t1"])), age(h["t1"] - h["t0"]), hint))
+    add("%s %-*s rc=%-3d %s  took %s%s" % (mark, lw - 2, cut(h["label"], lw - 2), h["rc"],
+                                                  time.strftime("%H:%M", time.localtime(h["t1"])), age(h["t1"] - h["t0"]), hint), h if h["log"] else None)
 if not hist:
-    out.append(DIM + "  none recorded yet" + R)
+    add(DIM + "  none recorded yet" + R)
 
 big = sorted(rogue.items(), key=lambda kv: -kv[1][0])
 if big:
-    out.append("")
-    out.append(B + RED + "OUTSIDE rex-job (≥0.3G)" + R)
+    add("")
+    add(B + RED + "OUTSIDE rex-job (≥0.3G)" + R)
     for name, (rss, n) in big[:5]:
-        out.append("%5.1fG %2dx %s" % (rss, n, cut(name, W - 12)))
+        add("%5.1fG %2dx %s" % (rss, n, cut(name, W - 12)))
 
-if len(out) > H:  # fit the pane: drop last-log lines first, then cut from the bottom
-    out = [x for x in out if "  └ " not in x]
+for mark in ("  └ ", "  ┊ "):  # fit the pane: drop last-log lines, then context lines, then cut the bottom
+    if len(out) > H:
+        out = [x for x in out if mark not in x[0]]
 if len(out) > H:
-    out = out[: H - 1] + [DIM + "… (pane too short)" + R]
-sys.stdout.write("\n".join(out))
+    out = out[: H - 1] + [(DIM + "… (pane too short)" + R, None)]
+sys.stdout.write("\n".join(x[0] for x in out))
+sys.stdout.write("\n\x1e" + json.dumps([[i, x[1]["label"], x[1]["log"]] for i, x in enumerate(out) if x[1]]))

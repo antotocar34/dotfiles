@@ -70,19 +70,13 @@ lib.recursiveUpdate configuration {
         rex split -b "$laptop" --split=below --label sysmon-worker-bee --focus=false -- /bin/sh -c \
           'while :; do WB_NO_WAKE=1 /usr/bin/ssh -t -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 worker-bee "bash -lc \"exec btop -c ~/.config/btop/dashboard.conf\""; clear; echo "worker-bee unreachable (asleep? wb-awake status / any ssh wakes it); retrying in 10s"; sleep 10; done' >/dev/null
       '';
-      # ⌃⌘J: live rex-job queue on worker-bee (running / queued / finished, booked vs used).
+      # ⌃⌘J: live rex-job board for worker-bee (running / queued / finished, booked vs used).
+      # Click a job (or ↑/↓ + Enter) to open its log in the "jobs" Rex session.
+      rexJobqOpen = pkgs.writeShellScript "rex-jobq-open" (
+        builtins.replaceStrings [ "@jq@" ] [ "${lib.getExe pkgs.jq}" ] (builtins.readFile ./rex-jobq-open.sh)
+      );
       rexJobqView = pkgs.writeShellScript "rex-jobq-view" ''
-        board=${./rex-jobq-board.py}
-        printf '\033[?1049h\033[?25l'
-        while :; do
-          out=$(WB_NO_WAKE=1 /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=auto \
-            -o ControlPath="$HOME/.ssh/cm-jobq-%C" -o ControlPersist=60 worker-bee "python3 - $(tput cols) $(tput lines)" < "$board" 2>&1) \
-            || out="worker-bee unreachable ($(date +%T)): $(PATH=$PATH:$HOME/.nix-profile/bin gcloud compute instances describe worker-bee \
-                 --zone europe-west1-d --project king-antoine-test-sandbox --format='value(status)' 2>/dev/null || echo 'off VPN?')
-          💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't."
-          printf '\033[H\033[2J%s' "$out"
-          sleep 5
-        done
+        exec ${lib.getExe pkgs.python3} ${./rex-jobq-view.py} ${./rex-jobq-board.py} ${rexJobqOpen}
       '';
       # worker-bee sleeps when idle (wb-idle-check.sh); ssh to it wakes it (wb-ensure-up.sh).
       wbEnsureUp = pkgs.writeShellScriptBin "wb-ensure-up" (builtins.readFile ./wb-ensure-up.sh);
@@ -221,46 +215,22 @@ lib.recursiveUpdate configuration {
           [ $# -gt 0 ] || { echo "usage: rex-close SESSION..." >&2; exit 2; }
           exec rex session kill "$@"
         '')
-        # Run a job on worker-bee in its own Rex tab with a declared budget: it queues until the
-        # budget fits (admission control), runs in a cgroup capped at --mem/--cpus, logs to
-        # logs/JOB.log with the true exit code, and closes its tab on success.
+        # Run a job on worker-bee with a declared budget: forwards to the VM's rex-job
+        # (rex-job-vm.sh), which queues it until the budget fits, runs it in the background in a
+        # cgroup capped at --mem/--cpus, and logs to ~/PROJECT/logs/JOB.log (context header first).
+        # No Rex tab: the ⌃⌘J board lists jobs; click one to open its log.
         # Runner: rex-job-runner.sh. Rules: copilot-instructions.md "Heavy compute".
         (pkgs.writeShellScriptBin "rex-job" ''
           set -euo pipefail
-          usage() {
-            echo "usage: rex-job --mem GB --cpus N PROJECT JOB -- COMMAND..." >&2
-            echo "  runs COMMAND in ~/PROJECT on worker-bee, capped at GB memory / N CPUs; log ~/PROJECT/logs/JOB.log" >&2
-            echo "  queues while the VM's 26G/30cpu budget is booked; check with: rex-job --status" >&2
-            exit 2
-          }
-          if [ "''${1:-}" = "--status" ]; then
-            exec ssh -o BatchMode=yes worker-bee 'echo "MEM_G CPUS PID STARTED LOG"; for f in ~/.rex-job/running/*; do [ -e "$f" ] && { read -r m c p t l < "$f"; kill -0 $p 2>/dev/null && echo "$m $c $p $(date -d @$t +%H:%M) $l"; }; done; free -g | head -2'
+          from="laptop"
+          if [ -n "''${REX_BLOCK:-}" ]; then
+            sid=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | ${lib.getExe pkgs.jq} -r '.session_id // empty' || true)
+            [ -n "$sid" ] && from="laptop, Rex session $(rex ls --json | ${lib.getExe pkgs.jq} -r --arg s "$sid" '.sessions[] | select(.session_id == $s) | .label')"
           fi
-          mem="" cpus=""
-          while [ $# -gt 0 ]; do
-            case "$1" in
-              --mem) mem=$2; shift 2 ;;
-              --cpus) cpus=$2; shift 2 ;;
-              -*) usage ;;
-              *) break ;;
-            esac
-          done
-          [ -n "$mem" ] && [ -n "$cpus" ] || { echo "rex-job: --mem and --cpus are required (estimate them with a small pilot run)" >&2; usage; }
-          case "$mem$cpus" in *[!0-9]*) echo "rex-job: --mem and --cpus take whole numbers" >&2; exit 2 ;; esac
-          [ $# -ge 4 ] && [ "$3" = "--" ] || usage
-          proj=$1 job=$2; shift 3
-          H=antoine.carnec@worker-bee label="$proj-$job"
-          case "$label" in *[!A-Za-z0-9._-]*) echo "rex-job: use only [A-Za-z0-9._-] in PROJECT/JOB" >&2; exit 2;; esac
-          ${lib.getExe wbEnsureUp}  # rex -S goes through the Rex tunnel, which doesn't wake it
-          labels=$(rex -S "$H" ls | awk 'NR>1{print $1}')
-          if grep -qxF "$label" <<<"$labels"; then
-            echo "rex-job: a tab named $label already exists on worker-bee; pick another JOB name" >&2; exit 1
-          fi
-          ssh -o BatchMode=yes worker-bee 'mkdir -p ~/.rex-job && cat > ~/.rex-job/runner.sh.new && mv ~/.rex-job/runner.sh.new ~/.rex-job/runner.sh' < ${./rex-job-runner.sh}
-          dir=$(ssh -o BatchMode=yes worker-bee "mkdir -p ~/$proj/logs && cd ~/$proj && pwd")
-          printf '%s\n' "$*" | ssh -o BatchMode=yes worker-bee "cat > ~/$proj/logs/$job.cmd"
-          rex -S "$H" new "$label" -c "$dir" -- bash "$(dirname "$dir")/.rex-job/runner.sh" "$label" "$mem" "$cpus" "$job" >/dev/null
-          echo "started $label on worker-bee (budget ''${mem}G/''${cpus}cpu; queues if the VM is fully booked); log: $dir/logs/$job.log"
+          from="$from, ''${PWD/#$HOME/\~}"
+          ${lib.getExe wbEnsureUp}
+          args=$(printf '%q ' "$@")
+          exec ssh -o BatchMode=yes worker-bee "rex-job --from $(printf '%q' "$from") $args"
         '')
       ];
 
