@@ -34,8 +34,9 @@ var (
 type job struct{ label, log string }
 
 type boardMsg struct {
-	lines []string
-	jobs  map[int]job
+	lines  []string
+	jobs   map[int]job
+	cached time.Time // non-zero: shown from the local cache while the first fetch runs
 }
 
 type tickMsg struct{}
@@ -50,6 +51,48 @@ type model struct {
 	msg    string
 	msgAt  time.Time
 	loaded bool
+	cached time.Time
+}
+
+// The last good board is cached locally so a new pane shows it at once instead of waiting
+// for ssh + the board script.
+var cachePath = filepath.Join(home, ".cache", "rex-jobq", "last.out")
+
+func parse(out string) (boardMsg, error) {
+	text, meta, _ := strings.Cut(out, "\x1e")
+	var rows [][]any
+	if meta != "" {
+		if err := json.Unmarshal([]byte(meta), &rows); err != nil {
+			return boardMsg{}, err
+		}
+	}
+	jobs := map[int]job{}
+	for _, r := range rows {
+		if len(r) == 3 {
+			i, _ := r[0].(float64)
+			l, _ := r[1].(string)
+			g, _ := r[2].(string)
+			jobs[int(i)] = job{l, g}
+		}
+	}
+	return boardMsg{lines: strings.Split(strings.TrimRight(text, "\n"), "\n"), jobs: jobs}, nil
+}
+
+func loadCache() tea.Msg {
+	st, err := os.Stat(cachePath)
+	if err != nil {
+		return nil
+	}
+	b, err := os.ReadFile(cachePath)
+	if err != nil {
+		return nil
+	}
+	msg, err := parse(string(b))
+	if err != nil {
+		return nil
+	}
+	msg.cached = st.ModTime()
+	return msg
 }
 
 func sshArgs(cmd string) []string {
@@ -90,23 +133,14 @@ func fetch(w, h int) tea.Cmd {
 		if err == nil && out.Len() == 0 {
 			err = fmt.Errorf("empty board")
 		}
-		jobs := map[int]job{}
 		if err == nil {
-			text, meta, _ := strings.Cut(out.String(), "\x1e")
-			var rows [][]any
-			if meta != "" {
-				err = json.Unmarshal([]byte(meta), &rows)
-			}
-			if err == nil {
-				for _, r := range rows {
-					if len(r) == 3 {
-						i, _ := r[0].(float64)
-						l, _ := r[1].(string)
-						g, _ := r[2].(string)
-						jobs[int(i)] = job{l, g}
-					}
+			var msg boardMsg
+			if msg, err = parse(out.String()); err == nil {
+				os.MkdirAll(filepath.Dir(cachePath), 0o755)
+				if os.WriteFile(cachePath+".tmp", out.Bytes(), 0o644) == nil {
+					os.Rename(cachePath+".tmp", cachePath)
 				}
-				return boardMsg{strings.Split(strings.TrimRight(text, "\n"), "\n"), jobs}
+				return msg
 			}
 		}
 		e := strings.TrimSpace(errb.String())
@@ -116,16 +150,16 @@ func fetch(w, h int) tea.Cmd {
 		if len(e) > 200 {
 			e = e[:200]
 		}
-		return boardMsg{[]string{
+		return boardMsg{lines: []string{
 			fmt.Sprintf("worker-bee unreachable (%s): %s", time.Now().Format("15:04:05"), vmStatus()),
 			"💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't.",
-			"\x1b[2m" + e + "\x1b[0m"}, jobs}
+			"\x1b[2m" + e + "\x1b[0m"}, jobs: map[int]job{}}
 	}
 }
 
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
-func (m model) Init() tea.Cmd { return nil } // first fetch waits for the window size
+func (m model) Init() tea.Cmd { return loadCache } // first fetch waits for the window size
 
 func (m model) labels() []string {
 	var out []string
@@ -170,7 +204,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, fetch(m.w, m.h)
 		}
 	case boardMsg:
-		m.lines, m.jobs, m.loaded = msg.lines, msg.jobs, true
+		if !msg.cached.IsZero() {
+			if !m.loaded {
+				m.lines, m.jobs, m.loaded, m.cached = msg.lines, msg.jobs, true, msg.cached
+			}
+			return m, nil
+		}
+		m.lines, m.jobs, m.loaded, m.cached = msg.lines, msg.jobs, true, time.Time{}
 		return m, tick()
 	case tickMsg:
 		return m, fetch(m.w, m.h)
@@ -251,6 +291,8 @@ func (m model) View() string {
 	foot := hint
 	if m.msg != "" {
 		foot = m.msg
+	} else if !m.cached.IsZero() {
+		foot = fmt.Sprintf("cached from %s ago, refreshing…", time.Since(m.cached).Round(time.Second))
 	}
 	if r := []rune(foot); len(r) > m.w && m.w > 0 {
 		foot = string(r[:m.w])

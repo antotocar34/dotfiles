@@ -110,14 +110,30 @@ def cpuacct(name):
     return int(v or 0)
 
 
-t_a = time.time()
-c0 = {j["label"]: cpuacct(scopes[j["log"]]) for j in running if j["log"] in scopes}
-time.sleep(0.7)
-dt = time.time() - t_a
+# CPU use = cpuacct delta since the previous board call (state file), so a poll doesn't sleep;
+# only a first or stale call samples for 0.2 s.
+CPU_STATE = L + "/board-cpu.json"
+try:
+    prev = json.loads(rd(CPU_STATE, "{}"))
+except ValueError:
+    prev = {}
+now = time.time()
+if not 0.5 <= now - prev.get("t", 0) <= 60:
+    prev = {"t": now, "c": {s: cpuacct(s) for s in scopes.values()}}
+    time.sleep(0.2)
+    now = time.time()
+cur = {s: cpuacct(s) for s in scopes.values()}
+dt = now - prev["t"]
 for j in running:
     s = scopes.get(j["log"])
     j["rss"] = scope_stats(s) if s else None
-    j["cpu_used"] = (cpuacct(s) - c0.get(j["label"], 0)) / 1e9 / dt if s else None
+    j["cpu_used"] = (cur[s] - prev["c"][s]) / 1e9 / dt if s and s in prev["c"] else None
+try:
+    with open(CPU_STATE + ".tmp", "w") as f:
+        json.dump({"t": now, "c": cur}, f)
+    os.replace(CPU_STATE + ".tmp", CPU_STATE)
+except OSError:
+    pass
 
 # Queued: runner.sh processes without a ledger entry.
 booked_labels = {j["label"] for j in running}
