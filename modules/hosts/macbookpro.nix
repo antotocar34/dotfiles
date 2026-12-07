@@ -75,8 +75,14 @@ lib.recursiveUpdate configuration {
       rexJobqOpen = pkgs.writeShellScript "rex-jobq-open" (
         builtins.replaceStrings [ "@jq@" ] [ "${lib.getExe pkgs.jq}" ] (builtins.readFile ./rex-jobq-open.sh)
       );
+      rexJobqViewBin = pkgs.buildGoModule {
+        pname = "rex-jobq-view";
+        version = "1";
+        src = ./rex-jobq-view;
+        vendorHash = "sha256-0Em9ZyOa1Wm+SN9t6Pruhu2WOoAe9D/8EdR7FCuidKk=";
+      };
       rexJobqView = pkgs.writeShellScript "rex-jobq-view" ''
-        exec ${pkgs.python3.withPackages (ps: [ ps.textual ])}/bin/python3 ${./rex-jobq-view.py} ${./rex-jobq-board.py} ${rexJobqOpen}
+        exec ${rexJobqViewBin}/bin/rex-jobq-view ${./rex-jobq-board.py} ${rexJobqOpen}
       '';
       # worker-bee sleeps when idle (wb-idle-check.sh); ssh to it wakes it (wb-ensure-up.sh).
       wbEnsureUp = pkgs.writeShellScriptBin "wb-ensure-up" (builtins.readFile ./wb-ensure-up.sh);
