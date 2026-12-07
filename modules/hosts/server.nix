@@ -35,6 +35,13 @@ lib.recursiveUpdate configuration {
     {
       # age.identityPaths = lib.mkBefore ["${host.homedir}/.ssh/age.mac.noauth"];
 
+      # rex-job for agents running on the VM (same runner and queue as the laptop's rex-job).
+      home.packages = [
+        (pkgs.writeShellScriptBin "rex-job" (
+          builtins.replaceStrings [ "@runner@" ] [ "${./rex-job-runner.sh}" ] (builtins.readFile ./rex-job-vm.sh)
+        ))
+      ];
+
       # Auto-sleep: suspend this VM when idle (rules in wb-idle-check.sh); the laptop's
       # ssh config resumes it on demand. `touch ~/.wb-sleep/dry-run` = log only,
       # `touch ~/.wb-sleep/disabled` = off.
