@@ -73,6 +73,9 @@
 
         # Python
         uv
+
+        # LaTeX (fetches packages on demand)
+        tectonic
       ];
     in
     {
