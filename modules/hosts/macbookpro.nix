@@ -109,6 +109,31 @@ lib.recursiveUpdate configuration {
           [ $# -gt 0 ] || { echo "usage: rex-close SESSION..." >&2; exit 2; }
           exec rex session kill "$@"
         '')
+        # Run a job on worker-bee in its own Rex tab: per-job log, true exit code (pipefail),
+        # tab closes itself on success and drops to a shell on failure. See copilot-instructions.md.
+        (pkgs.writeShellScriptBin "rex-job" ''
+          set -euo pipefail
+          usage() { echo "usage: rex-job PROJECT JOB -- COMMAND...   (runs in ~/PROJECT on worker-bee, log ~/PROJECT/logs/JOB.log)" >&2; exit 2; }
+          [ $# -ge 4 ] && [ "$3" = "--" ] || usage
+          proj=$1 job=$2; shift 3
+          H=antoine.carnec@worker-bee label="$proj-$job"
+          case "$label" in *[!A-Za-z0-9._-]*) echo "rex-job: use only [A-Za-z0-9._-] in PROJECT/JOB" >&2; exit 2;; esac
+          labels=$(rex -S "$H" ls | awk 'NR>1{print $1}')
+          if grep -qxF "$label" <<<"$labels"; then
+            echo "rex-job: a tab named $label already exists on worker-bee; pick another JOB name" >&2; exit 1
+          fi
+          dir=$(ssh -o BatchMode=yes worker-bee "mkdir -p ~/$proj/logs && cd ~/$proj && pwd")
+          { echo 'set -o pipefail'
+            echo "( $* ) 2>&1 | tee logs/$job.log"
+            echo 'rc=$?'
+            echo "echo \"JOB_DONE rc=\$rc\" >> logs/$job.log"
+            echo "if [ \$rc -eq 0 ]; then rex session kill $label; fi"
+            echo "echo; echo \"job failed (rc=\$rc); tab kept for inspection. Close it with: rex-close -S $H $label\""
+            echo 'exec bash'
+          } | ssh -o BatchMode=yes worker-bee "cat > ~/$proj/logs/$job.sh"
+          rex -S "$H" new "$label" -c "$dir" -- bash "logs/$job.sh" >/dev/null
+          echo "started $label on worker-bee; log: $dir/logs/$job.log"
+        '')
       ];
 
       # Apple's Games.app is SIP-protected and can't be removed, so kill it
