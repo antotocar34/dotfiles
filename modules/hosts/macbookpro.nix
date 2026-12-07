@@ -243,7 +243,8 @@ lib.recursiveUpdate configuration {
                 items = items,
               }
               if type(picked) ~= "string" then return end
-              local _, err = rex.exec.start({ "${rexBin}", "send", "-b", ctx.block_id, picked .. " " }, { detach = true })
+              local _, err = rex.exec.start({ "${rexBin}", "-s", ctx.session_id, "send", "-b", ctx.block_id, picked .. " " },
+                { detach = true })
               if err ~= nil then error("session ref: " .. tostring(err), 0) end
             end,
           }
