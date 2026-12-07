@@ -35,9 +35,10 @@ lib.recursiveUpdate configuration {
       ...
     }:
     let
-      # Show/stow two CPU+memory panes (laptop above worker-bee) right of a Rex pane: run it again,
-      # from any pane in that tab, to close them. Bound to ⌃⌘M in Rex (init.lua below).
-      rexSysmon = pkgs.writeShellScriptBin "rex-sysmon" ''
+      # Show/stow side panes right of a Rex pane: running it again from any pane in that tab
+      # closes them. Pane labels start with PREFIX-; OPEN is a bash snippet that creates them,
+      # splitting from $anchor.
+      mkRexToggle = name: prefix: open: pkgs.writeShellScriptBin name ''
         set -euo pipefail
         export PATH="${host.homedir}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:$PATH"
         jq=${lib.getExe pkgs.jq}
@@ -51,19 +52,38 @@ lib.recursiveUpdate configuration {
             fi
           done
         fi
-        [ -n "$session" ] || { echo "rex-sysmon: block $anchor not found" >&2; exit 1; }
+        [ -n "$session" ] || { echo "${name}: block $anchor not found" >&2; exit 1; }
         all=$(rex block ls -s "$session" --json)
         win=$($jq -r --arg b "$anchor" '.blocks[] | select(.block_id == $b) | .window_id' <<<"$all")
-        [ -n "$win" ] || { echo "rex-sysmon: block $anchor not found" >&2; exit 1; }
-        open=$($jq -r --arg w "$win" '.blocks[] | select(.window_id == $w and ((.label // "") | startswith("sysmon-"))) | .block_id' <<<"$all")
+        [ -n "$win" ] || { echo "${name}: block $anchor not found" >&2; exit 1; }
+        open=$($jq -r --arg w "$win" '.blocks[] | select(.window_id == $w and ((.label // "") | startswith("${prefix}-"))) | .block_id' <<<"$all")
         if [ -n "$open" ]; then
           for b in $open; do rex block close "$b"; done
           exit 0
         fi
+        ${open}
+      '';
+      # ⌃⌘M: two CPU+memory panes (laptop above worker-bee).
+      rexSysmon = mkRexToggle "rex-sysmon" "sysmon" ''
         laptop=$(rex split -b "$anchor" --split=right --ratio 40 --label sysmon-laptop --focus=false --json -- \
           ${lib.getExe pkgs.btop} -c "${host.homedir}/.config/btop/dashboard.conf" | $jq -r '.block_ids[0]')
         rex split -b "$laptop" --split=below --label sysmon-worker-bee --focus=false -- /bin/sh -c \
           'while :; do /usr/bin/ssh -t -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 worker-bee "bash -lc \"exec btop -c ~/.config/btop/dashboard.conf\""; echo "worker-bee unreachable; retrying in 10s"; sleep 10; done' >/dev/null
+      '';
+      # ⌃⌘J: live rex-job queue on worker-bee (running / queued / finished, booked vs used).
+      rexJobqView = pkgs.writeShellScript "rex-jobq-view" ''
+        board=${./rex-jobq-board.py}
+        printf '\033[?1049h\033[?25l'
+        while :; do
+          out=$(/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=auto \
+            -o ControlPath="$HOME/.ssh/cm-jobq-%C" -o ControlPersist=60 worker-bee "python3 - $(tput cols) $(tput lines)" < "$board" 2>&1) \
+            || out="worker-bee unreachable ($(date +%T)); retrying"
+          printf '\033[H\033[2J%s' "$out"
+          sleep 5
+        done
+      '';
+      rexJobq = mkRexToggle "rex-jobq" "jobq" ''
+        rex split -b "$anchor" --split=right --ratio 40 --label jobq-worker-bee --focus=false -- ${rexJobqView} >/dev/null
       '';
     in
     {
@@ -143,11 +163,27 @@ lib.recursiveUpdate configuration {
             end,
           }
           rex.bind("ctrl+cmd+m", "sysmon_toggle")
+
+          -- worker-bee rex-job queue pane, see rex-jobq.
+          rex.action{
+            name = "jobq_toggle",
+            title = "Job Queue: Show / Stow",
+            description = "Toggle a live view of the worker-bee rex-job queue right of the focused pane.",
+            category = "Sysmon",
+            keywords = "rex-job queue worker-bee jobs memory budget",
+            run = function(ctx)
+              if ctx.block_id == nil then error("jobq: focus a pane first", 0) end
+              local _, err = rex.exec.start({ "${lib.getExe rexJobq}", ctx.block_id, ctx.session_id }, { detach = true })
+              if err ~= nil then error("jobq: " .. tostring(err), 0) end
+            end,
+          }
+          rex.bind("ctrl+cmd+j", "jobq_toggle")
         '';
 
       home.packages = [
         (pkgs.callPackage ../../mypkgs/leaf { })
         rexSysmon
+        rexJobq
         (pkgs.writeShellScriptBin "code" ''
           exec "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" "$@"
         '')

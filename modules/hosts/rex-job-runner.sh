@@ -7,6 +7,8 @@
 #     min(--cpus, free CPUs), queueing only if fewer than MIN_CPUS (2) are free.
 #  2. Enforcement: runs the job in a cgroup scope (MemoryMax, no swap, CPUQuota=granted CPUs)
 #     inside the user slice, so a job that outgrows its --mem is killed alone (rc=137).
+#  3. Exit: success closes the tab; failure keeps it (2 h idle) for inspection. Each finished
+#     job appends to ~/.rex-job/history.
 #  Queue/start messages go to logs/JOB.log as well as the tab, so agents' waiters see them.
 set -o pipefail
 label=$1 mem=$2 cpus=$3 job=$4
@@ -51,6 +53,7 @@ while :; do
   fi
   sleep 30
 done
+t0=$(date +%s)
 say "started $(date +%T) with ${mem}G, ${grant}/${cpus} cpu granted"
 cpus=$grant
 
@@ -63,11 +66,15 @@ sudo -n systemd-run --quiet --scope --slice="user-$(id -u).slice" --uid="$(id -u
 rc=$?
 rm -f "$L/running/$label" "logs/.$job.env"
 echo "JOB_DONE rc=$rc" >> "$log"
+echo "$label $rc $t0 $(date +%s) $mem $cpus $PWD/$log" >> "$L/history"   # shown by rex-jobq (⌃⌘J)
 if [ $rc -eq 0 ]; then rex session kill "$label"; exit 0; fi
 echo
 if [ $rc -eq 137 ]; then
   echo "job killed (rc=137): most likely it exceeded its --mem ${mem}G budget. Measure peak memory on a small shard" \
     "(/usr/bin/time -v ... | grep Maximum), then relaunch with a larger --mem or fewer workers."
 fi
-echo "job failed (rc=$rc); tab kept for inspection. Close it with: rex-close -S antoine.carnec@worker-bee $label"
-exec bash
+# Keep the failed tab for inspection, but close it after 2 h idle so tabs don't pile up;
+# the log and the history line (⌃⌘J queue view) keep the record.
+echo "job failed (rc=$rc); log: $PWD/$log. This tab closes after ${REX_JOB_KEEP_FAILED_H:-2} h idle."
+TMOUT=$(( ${REX_JOB_KEEP_FAILED_H:-2} * 3600 )) bash
+rex session kill "$label"
