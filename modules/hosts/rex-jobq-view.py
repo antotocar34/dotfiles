@@ -1,33 +1,33 @@
-"""⌃⌘J pane: live rex-job board for worker-bee; click a job (or ↑/↓ then Enter) to open its log.
+"""⌃⌘J pane: live rex-job board for worker-bee (Textual). Click a job, or ↑/↓ then Enter, to open its log.
 
 Usage: python3 rex-jobq-view.py BOARD_PY OPENER
 Fetches the board every 5 s by piping BOARD_PY (rex-jobq-board.py) to python3 on worker-bee over
-ssh. The board ends with "\\x1e" + JSON [[line, label, log], ...]; a click on one of those lines runs
-OPENER LABEL LOG, which shows that job's log in the "jobs" Rex session.
+ssh. The board ends with "\\x1e" + JSON [[line, label, log], ...]. Consecutive lines of one job
+become one clickable block; activating it runs OPENER LABEL LOG, which shows that job's log in the
+"jobs" Rex session. Errors from OPENER go to ~/Library/Logs/rex-jobq-open.log.
 """
 import json
 import os
-import re
-import select
-import shutil
-import signal
 import subprocess
 import sys
-import termios
-import threading
 import time
-import tty
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.widgets import Static
 
 BOARD, OPENER = sys.argv[1], sys.argv[2]
 ENV = dict(os.environ, WB_NO_WAKE="1")
 SSH = ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
        "-o", "ControlPath=%s/.ssh/cm-jobq-%%C" % os.path.expanduser("~"), "-o", "ControlPersist=60", "worker-bee"]
-DIM, REV, R = "\033[2m", "\033[7m", "\033[0m"
-MOUSE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+LOGF = os.path.expanduser("~/Library/Logs/rex-jobq-open.log")
 
-state = {"lines": ["loading…"], "jobs": {}, "sel": None, "msg": "", "msg_t": 0}
-lock = threading.Lock()
-wake = threading.Event()
+
+def ansi(lines):
+    return Text.from_ansi("\n".join(lines), no_wrap=True, overflow="ellipsis")
 
 
 def vm_status():
@@ -41,122 +41,100 @@ def vm_status():
         return "off VPN?"
 
 
-def fetch():
-    while True:
-        cols, rows = shutil.get_terminal_size()
-        try:
-            with open(BOARD, "rb") as f:
-                p = subprocess.run(SSH + ["python3 - %d %d" % (cols, rows - 1)], stdin=f,
-                                   capture_output=True, timeout=30, env=ENV)
-            out = p.stdout.decode("utf8", "replace")
-            if p.returncode != 0 or not out:
-                raise RuntimeError(p.stderr.decode("utf8", "replace").strip()[:200])
-            text, _, meta = out.partition("\x1e")
-            jobs = {int(i): (label, log) for i, label, log in json.loads(meta or "[]")}
-            lines = text.split("\n")
-        except Exception as e:
-            lines = ["worker-bee unreachable (%s): %s" % (time.strftime("%H:%M:%S"), vm_status()),
-                     "💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't.",
-                     DIM + str(e)[:cols] + R]
-            jobs = {}
-        with lock:
-            state["lines"], state["jobs"] = lines, jobs
-        wake.set()
-        time.sleep(5)
+class Job(Static, can_focus=True):
+    def __init__(self, label, log, lines):
+        super().__init__(ansi(lines), classes="job")
+        self.job_label, self.job_log = label, log
+
+    def on_click(self):
+        self.focus()
+        self.app.open_job(self)
 
 
-def labels():
-    seen = []
-    for i in sorted(state["jobs"]):
-        lab = state["jobs"][i][0]
-        if lab not in seen:
-            seen.append(lab)
-    return seen
+class Board(App):
+    CSS = """
+    Screen { background: $background; }
+    #board { scrollbar-size-vertical: 1; }
+    .plain { height: auto; }
+    Job { height: auto; }
+    Job:hover { background: $boost; }
+    Job:focus { background: $accent 30%; }
+    #foot { dock: bottom; height: 1; color: $text-muted; }
+    """
+    BINDINGS = [
+        Binding("up,k", "focus_previous", "prev", show=False),
+        Binding("down,j", "focus_next", "next", show=False),
+        Binding("enter", "open", "open", show=False),
+        Binding("q", "quit", "quit", show=False),
+    ]
+    HINT = "click a job, or ↑/↓ + Enter, to open its log (Rex session 'jobs')"
 
+    def compose(self) -> ComposeResult:
+        board = VerticalScroll(Static("loading…", classes="plain"), id="board")
+        board.can_focus = False
+        yield board
+        yield Static(self.HINT, id="foot")
 
-def render():
-    cols, rows = shutil.get_terminal_size()
-    with lock:
-        lines, jobs, sel = list(state["lines"]), state["jobs"], state["sel"]
-        msg = state["msg"] if time.time() - state["msg_t"] < 4 else ""
-    first = {}
-    for i in sorted(jobs):
-        first.setdefault(jobs[i][0], i)
-    if sel in first and first[sel] < len(lines):
-        i = first[sel]
-        lines[i] = REV + re.sub(r"\x1b\[[0-9;]*m", "", lines[i]) + R
-    lines = lines[: rows - 1]
-    foot = msg or "click a job, or ↑/↓ + Enter, to open its log (Rex session 'jobs')"
-    buf = "\033[H\033[2J" + "\n".join(lines) + "\033[%d;1H" % rows + DIM + foot[:cols] + R
-    sys.stdout.write(buf)
-    sys.stdout.flush()
+    def on_mount(self):
+        self.theme = "textual-dark"
+        self.fetch()
 
-
-def open_job(label):
-    with lock:
-        log = next((lg for lab, lg in state["jobs"].values() if lab == label), None)
-        state["sel"], state["msg"], state["msg_t"] = label, "opening %s …" % label, time.time()
-    if log:
-        with open(os.path.expanduser("~/Library/Logs/rex-jobq-open.log"), "a") as err:
-            subprocess.Popen([OPENER, label, log], stdout=err, stderr=err, start_new_session=True)
-
-
-def move(d):
-    labs = labels()
-    if not labs:
-        return
-    with lock:
-        cur = labs.index(state["sel"]) if state["sel"] in labs else (-1 if d > 0 else len(labs))
-        state["sel"] = labs[max(0, min(len(labs) - 1, cur + d))]
-
-
-def handle(data):
-    for m in MOUSE.finditer(data):
-        b, _x, y, kind = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
-        if kind == b"M" and b & 0b11 == 0 and not b & 64:  # left press, not wheel/drag
-            with lock:
-                job = state["jobs"].get(y - 1)
-            if job:
-                open_job(job[0])
-    data = MOUSE.sub(b"", data)
-    if b"\x1b[A" in data or b"k" in data:
-        move(-1)
-    if b"\x1b[B" in data or b"j" in data:
-        move(1)
-    if b"\r" in data or b"\n" in data:
-        with lock:
-            sel = state["sel"]
-        if sel:
-            open_job(sel)
-
-
-def main():
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-
-    def restore(*_):
-        sys.stdout.write("\033[?1000l\033[?1006l\033[?25h\033[?1049l")
-        sys.stdout.flush()
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        os._exit(0)
-
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(s, restore)
-    signal.signal(signal.SIGWINCH, lambda *_: wake.set())
-    tty.setcbreak(fd)
-    sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
-    threading.Thread(target=fetch, daemon=True).start()
-    try:
+    @work(thread=True, exclusive=True)
+    def fetch(self):
         while True:
-            r, _, _ = select.select([fd], [], [], 0.25)
-            if r:
-                handle(os.read(fd, 1024))
-                wake.set()
-            if wake.is_set() or time.time() - state["msg_t"] < 4.5:
-                wake.clear()
-                render()
-    finally:
-        restore()
+            w, h = self.size.width or 80, self.size.height or 40
+            try:
+                with open(BOARD, "rb") as f:
+                    p = subprocess.run(SSH + ["python3 - %d %d" % (w - 1, h - 1)], stdin=f,
+                                       capture_output=True, timeout=30, env=ENV)
+                out = p.stdout.decode("utf8", "replace")
+                if p.returncode != 0 or not out:
+                    raise RuntimeError(p.stderr.decode("utf8", "replace").strip()[:200])
+                text, _, meta = out.partition("\x1e")
+                jobs = {int(i): (label, log) for i, label, log in json.loads(meta or "[]")}
+                lines = text.rstrip("\n").split("\n")
+            except Exception as e:
+                lines = ["worker-bee unreachable (%s): %s" % (time.strftime("%H:%M:%S"), vm_status()),
+                         "💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't.",
+                         "\033[2m%s\033[0m" % e]
+                jobs = {}
+            self.call_from_thread(self.show, lines, jobs)
+            time.sleep(5)
+
+    def show(self, lines, jobs):
+        if (lines, jobs) == getattr(self, "_last", None):
+            return
+        self._last = (lines, jobs)
+        # group consecutive lines into plain text runs and one block per job
+        blocks, cur = [], None
+        for i, line in enumerate(lines):
+            key = jobs.get(i)
+            if cur and cur[0] == key:
+                cur[1].append(line)
+            else:
+                cur = (key, [line])
+                blocks.append(cur)
+        focused = self.focused.job_label if isinstance(self.focused, Job) else None
+        board = self.query_one("#board")
+        with self.batch_update():
+            board.remove_children()
+            widgets = [Job(k[0], k[1], ls) if k else Static(ansi(ls), classes="plain") for k, ls in blocks]
+            board.mount_all(widgets)
+        if focused:
+            again = [w for w in widgets if isinstance(w, Job) and w.job_label == focused]
+            if again:
+                self.call_after_refresh(again[0].focus, scroll_visible=False)
+
+    def action_open(self):
+        if isinstance(self.focused, Job):
+            self.open_job(self.focused)
+
+    def open_job(self, job):
+        self.query_one("#foot").update("opening %s …" % job.job_label)
+        self.set_timer(4, lambda: self.query_one("#foot").update(self.HINT))
+        with open(LOGF, "a") as err:
+            subprocess.Popen([OPENER, job.job_label, job.job_log], stdout=err, stderr=err, start_new_session=True)
 
 
-main()
+if __name__ == "__main__":
+    Board().run()

@@ -262,5 +262,11 @@ for mark in ("  └ ", "  ┊ "):  # fit the pane: drop last-log lines, then con
         out = [x for x in out if mark not in x[0]]
 if len(out) > H:
     out = out[: H - 1] + [(DIM + "… (pane too short)" + R, None)]
-sys.stdout.write("\n".join(x[0] for x in out))
-sys.stdout.write("\n\x1e" + json.dumps([[i, x[1]["label"], x[1]["log"]] for i, x in enumerate(out) if x[1]]))
+text = "\n".join(x[0] for x in out)
+meta, line = [], 0
+for x in out:  # an entry can span several lines; map every screen line of a job to it
+    n = x[0].count("\n") + 1
+    if x[1]:
+        meta += [[line + k, x[1]["label"], x[1]["log"]] for k in range(n)]
+    line += n
+sys.stdout.write(text + "\n\x1e" + json.dumps(meta))
