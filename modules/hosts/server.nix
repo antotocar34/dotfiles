@@ -17,6 +17,7 @@ let
       "cli"
       "agents"
       "work-server"
+      hostname
     ];
     isDesktop = false;
     isNixos = false;
