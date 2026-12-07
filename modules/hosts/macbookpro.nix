@@ -157,11 +157,32 @@ lib.recursiveUpdate configuration {
           [ $# -gt 0 ] || { echo "usage: rex-close SESSION..." >&2; exit 2; }
           exec rex session kill "$@"
         '')
-        # Run a job on worker-bee in its own Rex tab: per-job log, true exit code (pipefail),
-        # tab closes itself on success and drops to a shell on failure. See copilot-instructions.md.
+        # Run a job on worker-bee in its own Rex tab with a declared budget: it queues until the
+        # budget fits (admission control), runs in a cgroup capped at --mem/--cpus, logs to
+        # logs/JOB.log with the true exit code, and closes its tab on success.
+        # Runner: rex-job-runner.sh. Rules: copilot-instructions.md "Heavy compute".
         (pkgs.writeShellScriptBin "rex-job" ''
           set -euo pipefail
-          usage() { echo "usage: rex-job PROJECT JOB -- COMMAND...   (runs in ~/PROJECT on worker-bee, log ~/PROJECT/logs/JOB.log)" >&2; exit 2; }
+          usage() {
+            echo "usage: rex-job --mem GB --cpus N PROJECT JOB -- COMMAND..." >&2
+            echo "  runs COMMAND in ~/PROJECT on worker-bee, capped at GB memory / N CPUs; log ~/PROJECT/logs/JOB.log" >&2
+            echo "  queues while the VM's 26G/30cpu budget is booked; check with: rex-job --status" >&2
+            exit 2
+          }
+          if [ "''${1:-}" = "--status" ]; then
+            exec ssh -o BatchMode=yes worker-bee 'echo "MEM_G CPUS PID STARTED LOG"; for f in ~/.rex-job/running/*; do [ -e "$f" ] && { read -r m c p t l < "$f"; kill -0 $p 2>/dev/null && echo "$m $c $p $(date -d @$t +%H:%M) $l"; }; done; free -g | head -2'
+          fi
+          mem="" cpus=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              --mem) mem=$2; shift 2 ;;
+              --cpus) cpus=$2; shift 2 ;;
+              -*) usage ;;
+              *) break ;;
+            esac
+          done
+          [ -n "$mem" ] && [ -n "$cpus" ] || { echo "rex-job: --mem and --cpus are required (estimate them with a small pilot run)" >&2; usage; }
+          case "$mem$cpus" in *[!0-9]*) echo "rex-job: --mem and --cpus take whole numbers" >&2; exit 2 ;; esac
           [ $# -ge 4 ] && [ "$3" = "--" ] || usage
           proj=$1 job=$2; shift 3
           H=antoine.carnec@worker-bee label="$proj-$job"
@@ -170,17 +191,11 @@ lib.recursiveUpdate configuration {
           if grep -qxF "$label" <<<"$labels"; then
             echo "rex-job: a tab named $label already exists on worker-bee; pick another JOB name" >&2; exit 1
           fi
+          ssh -o BatchMode=yes worker-bee 'mkdir -p ~/.rex-job && cat > ~/.rex-job/runner.sh' < ${./rex-job-runner.sh}
           dir=$(ssh -o BatchMode=yes worker-bee "mkdir -p ~/$proj/logs && cd ~/$proj && pwd")
-          { echo 'set -o pipefail'
-            echo "( $* ) 2>&1 | tee logs/$job.log"
-            echo 'rc=$?'
-            echo "echo \"JOB_DONE rc=\$rc\" >> logs/$job.log"
-            echo "if [ \$rc -eq 0 ]; then rex session kill $label; fi"
-            echo "echo; echo \"job failed (rc=\$rc); tab kept for inspection. Close it with: rex-close -S $H $label\""
-            echo 'exec bash'
-          } | ssh -o BatchMode=yes worker-bee "cat > ~/$proj/logs/$job.sh"
-          rex -S "$H" new "$label" -c "$dir" -- bash "logs/$job.sh" >/dev/null
-          echo "started $label on worker-bee; log: $dir/logs/$job.log"
+          printf '%s\n' "$*" | ssh -o BatchMode=yes worker-bee "cat > ~/$proj/logs/$job.cmd"
+          rex -S "$H" new "$label" -c "$dir" -- bash "$(dirname "$dir")/.rex-job/runner.sh" "$label" "$mem" "$cpus" "$job" >/dev/null
+          echo "started $label on worker-bee (budget ''${mem}G/''${cpus}cpu; queues if the VM is fully booked); log: $dir/logs/$job.log"
         '')
       ];
 
