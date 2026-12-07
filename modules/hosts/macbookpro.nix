@@ -104,6 +104,13 @@ lib.recursiveUpdate configuration {
         ${lib.getExe wbEnsureUp}
         ssh -o BatchMode=yes worker-bee "echo \$(( \$(date +%s) + $secs )) > ~/.stay-awake; date -d @\$(cat ~/.stay-awake) '+worker-bee stays awake until %a %H:%M UTC'"
       '';
+      # ⌃⌘R: pick a Rex session (laptop + cached worker-bee) and type a precise reference to it
+      # into the focused pane, e.g. the Copilot prompt. Same script runs on worker-bee (server.nix).
+      rexBin = "${host.homedir}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+      rexSessionRef = pkgs.writeShellScriptBin "rex-session-ref" ''
+        export PATH=/usr/bin:/bin:$PATH REX_BIN="''${REX_BIN:-${rexBin}}"
+        exec ${pkgs.python3}/bin/python3 ${./rex-session-ref.py} "$@"
+      '';
       rexJobq = mkRexToggle "rex-jobq" "jobq" ''
         rex split -b "$anchor" --split=right --ratio 40 --label jobq-worker-bee --focus=false -- ${rexJobqView} >/dev/null
       '';
@@ -212,12 +219,42 @@ lib.recursiveUpdate configuration {
             end,
           }
           rex.bind("ctrl+cmd+j", "jobq_toggle")
+
+          -- Refer to a Rex session in a prompt, see rex-session-ref.
+          rex.action{
+            name = "session_ref",
+            title = "Refer to a Rex Session…",
+            description = "Pick a Rex session or tab (laptop or worker-bee) and type a reference to it"
+              .. " (label, Copilot session id, cwd) into the focused pane.",
+            category = "Sessions",
+            keywords = "session reference mention insert copilot picker worker-bee",
+            run = function(ctx)
+              if ctx.block_id == nil then error("session ref: focus a pane first", 0) end
+              local r = rex.exec({ "${lib.getExe rexSessionRef}", "--list" },
+                { env = { REX_BLOCK = ctx.block_id }, timeout = 10 })
+              if r == nil or not r.ok then
+                error("session ref: couldn't list sessions: " .. tostring(r and r.stderr), 0)
+              end
+              local items = rex.json.decode(r.stdout or "[]")
+              if #items == 0 then error("session ref: no other Rex sessions", 0) end
+              local picked = rex.ui.pick{
+                title = "Refer to a session",
+                placeholder = "Search Rex sessions (laptop + worker-bee)",
+                items = items,
+              }
+              if type(picked) ~= "string" then return end
+              local _, err = rex.exec.start({ "${rexBin}", "send", "-b", ctx.block_id, picked .. " " }, { detach = true })
+              if err ~= nil then error("session ref: " .. tostring(err), 0) end
+            end,
+          }
+          rex.bind("ctrl+cmd+r", "session_ref")
         '';
 
       home.packages = [
         (pkgs.callPackage ../../mypkgs/leaf { })
         rexSysmon
         rexJobq
+        rexSessionRef
         wbEnsureUp
         wbAwake
         (pkgs.writeShellScriptBin "code" ''

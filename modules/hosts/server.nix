@@ -40,6 +40,10 @@ lib.recursiveUpdate configuration {
         (pkgs.writeShellScriptBin "rex-job" (
           builtins.replaceStrings [ "@runner@" ] [ "${./rex-job-runner.sh}" ] (builtins.readFile ./rex-job-vm.sh)
         ))
+        # Lists this VM's Rex sessions for the laptop's ⌃⌘R session picker (macbookpro.nix).
+        (pkgs.writeShellScriptBin "rex-session-ref" ''
+          exec ${pkgs.python3}/bin/python3 ${./rex-session-ref.py} "$@"
+        '')
       ];
 
       # Auto-sleep: suspend this VM when idle (rules in wb-idle-check.sh); the laptop's
