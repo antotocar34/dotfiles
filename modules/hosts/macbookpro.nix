@@ -36,7 +36,7 @@ lib.recursiveUpdate configuration {
     }:
     let
       # Show/stow two CPU+memory panes (laptop | worker-bee) below a Rex pane: run it again,
-      # from any pane in that tab, to close them. Bound to ⌘⇧M in Rex (init.lua below).
+      # from any pane in that tab, to close them. Bound to ⌃⌘M in Rex (init.lua below).
       rexSysmon = pkgs.writeShellScriptBin "rex-sysmon" ''
         set -euo pipefail
         export PATH="${host.homedir}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:$PATH"
@@ -142,7 +142,7 @@ lib.recursiveUpdate configuration {
               if err ~= nil then error("sysmon: " .. tostring(err), 0) end
             end,
           }
-          rex.bind("shift+cmd+m", "sysmon_toggle")
+          rex.bind("ctrl+cmd+m", "sysmon_toggle")
         '';
 
       home.packages = [
