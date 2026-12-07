@@ -14,6 +14,8 @@
 #     min(--cpus, free CPUs), queueing only if fewer than MIN_CPUS (2) are free.
 #  2. Enforcement: runs the job in a cgroup scope (MemoryMax, no swap, CPUQuota=granted CPUs)
 #     inside the user slice, so a job that outgrows its --mem is killed alone (rc=137).
+#     The scope is named rexjob-LABEL: `rex-job --cancel LABEL` stops it, and on exit any leftover
+#     processes in it (orphaned workers) are killed so they can't run on unbooked.
 #  3. Exit: each finished job appends "JOB_DONE rc=N" to its log and a line to ~/.rex-job/history.
 #  Queue/start messages go to logs/JOB.log, so agents' waiters see them.
 set -o pipefail
@@ -84,10 +86,20 @@ cpus=$grant
 export OMP_NUM_THREADS=$cpus MKL_NUM_THREADS=$cpus OPENBLAS_NUM_THREADS=$cpus NUMEXPR_MAX_THREADS=$cpus \
   POLARS_MAX_THREADS=$cpus JULIA_NUM_THREADS=$cpus REX_JOB_CPUS=$cpus REX_JOB_MEM_GB=$mem
 export -p > "logs/.$job.env"   # sudo resets the environment; the scope re-sources it
-sudo -n systemd-run --quiet --scope --slice="user-$(id -u).slice" --uid="$(id -u)" --gid="$(id -g)" \
+unit="rexjob-$label"
+sudo -n systemctl stop "$unit.scope" 2>/dev/null   # a stale scope with this name would block systemd-run
+sudo -n systemd-run --quiet --scope --unit="$unit" --slice="user-$(id -u).slice" --uid="$(id -u)" --gid="$(id -g)" \
   -p MemoryMax="${mem}G" -p MemorySwapMax=0 -p CPUQuota="$((cpus * 100))%" \
-  -- bash -c 'cd "$1" && . "logs/.$2.env" && exec bash "logs/$2.cmd"' _ "$PWD" "$job" 2>&1 | tee -a "$log"
-rc=$?
+  -- bash -c 'cd "$1" && . "logs/.$2.env" && exec bash "logs/$2.cmd"' _ "$PWD" "$job" >> "$log" 2>&1
+rc=$?   # no `| tee`: orphaned workers would hold the pipe open and the runner would never finish
+# Worker processes outlive their parent when it dies (e.g. OOM-killed master): they would keep
+# using CPU/RAM with no booking. Kill whatever is left in the job's scope.
+left=$(systemctl show -p ControlGroup --value "$unit.scope" 2>/dev/null)
+n_left=0; [ -n "$left" ] && n_left=$(cat "/sys/fs/cgroup/systemd$left/cgroup.procs" 2>/dev/null | wc -l)
+if [ "$n_left" -gt 0 ]; then
+  say "killing $n_left leftover process(es) of this job (workers outliving the main process)"
+  sudo -n systemctl stop "$unit.scope" 2>/dev/null
+fi
 rm -f "$L/running/$label" "logs/.$job.env"
 if [ $rc -eq 137 ]; then
   say "job killed (rc=137): most likely it exceeded its --mem ${mem}G budget. Measure peak memory on a small shard" \

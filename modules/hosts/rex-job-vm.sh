@@ -10,17 +10,50 @@ usage() {
   echo "  runs COMMAND in ~/PROJECT on worker-bee, capped at GB memory / N CPUs; log ~/PROJECT/logs/JOB.log" >&2
   echo "  --context: what this job is and why (who asked, what it produces, rough runtime); printed at the top of the log" >&2
   echo "  queues while the VM's 26G/30cpu budget is booked; check with: rex-job --status" >&2
+  echo "  cancel (releases the booking, kills all its workers): rex-job --cancel LABEL" >&2
   exit 2
 }
+from=""
+if [ "${1:-}" = "--from" ]; then from=$2; shift 2; fi   # set by the laptop wrapper
 if [ "${1:-}" = "--status" ]; then
-  echo "MEM_G CPUS PID STARTED LOG"
+  echo "MEM_G CPUS PID STARTED STATE LOG"
   for f in ~/.rex-job/running/*; do
-    [ -e "$f" ] && { read -r m c p t l < "$f"; kill -0 "$p" 2>/dev/null && echo "$m $c $p $(date -d @"$t" +%H:%M) $l"; }
+    [ -e "$f" ] || continue
+    read -r m c p t l < "$f"; kill -0 "$p" 2>/dev/null || continue
+    lab=$(basename "$f") state=running
+    cg=$(systemctl show -p ControlGroup --value "rexjob-$lab.scope" 2>/dev/null)
+    if [ -n "$cg" ] && [ -r "/sys/fs/cgroup/systemd$cg/cgroup.procs" ]; then
+      for q in $(cat "/sys/fs/cgroup/systemd$cg/cgroup.procs"); do
+        [ "$(awk '{print $3}' "/proc/$q/stat" 2>/dev/null)" = T ] && { state="PAUSED(SIGSTOP)-holds-booking"; break; }
+      done
+    fi
+    echo "$m $c $p $(date -d @"$t" +%H:%M) $state $l"
+  done
+  now=$(date +%s)
+  pgrep -f -- '/\.rex-job/runner\.sh ' | while read -r p; do
+    lab=$(tr '\0' ' ' < "/proc/$p/cmdline" | awk '{print $3}')
+    [ -e ~/.rex-job/running/"$lab" ] && continue
+    age=$(( (now - $(stat -c %Y "/proc/$p")) / 60 ))
+    echo "QUEUED ${age}min $lab$([ "$age" -ge 30 ] && echo '  <- waiting >30 min: check bookings')"
   done
   free -g | head -2
   exit 0
 fi
-mem="" cpus="" ctx="" from=""
+if [ "${1:-}" = "--cancel" ]; then
+  lab=${2:?usage: rex-job --cancel LABEL   (LABEL = <basename project>-<job>, see --status)}
+  case "$lab" in *[!A-Za-z0-9._-]*) echo "rex-job: bad label" >&2; exit 2;; esac
+  if systemctl is-active --quiet "rexjob-$lab.scope"; then
+    sudo -n systemctl kill -s CONT "rexjob-$lab.scope" 2>/dev/null || true  # stopped processes ignore TERM
+    sudo -n systemctl stop "rexjob-$lab.scope" && echo "cancelled running job $lab (booking released)"
+  elif p=$(pgrep -f -- "/\.rex-job/runner\.sh $lab "); then
+    jl="$(readlink "/proc/$p/cwd")/logs/$(tr '\0' ' ' < "/proc/$p/cmdline" | awk '{print $6}').log"
+    kill $p && echo "JOB_DONE rc=130 (cancelled while queued)" >> "$jl" && echo "cancelled queued job $lab"
+  else
+    echo "rex-job: no queued or running job $lab" >&2; exit 1
+  fi
+  exit 0
+fi
+mem="" cpus="" ctx=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --mem) mem=$2; shift 2 ;;
