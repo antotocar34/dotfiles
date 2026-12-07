@@ -191,7 +191,7 @@ lib.recursiveUpdate configuration {
           if grep -qxF "$label" <<<"$labels"; then
             echo "rex-job: a tab named $label already exists on worker-bee; pick another JOB name" >&2; exit 1
           fi
-          ssh -o BatchMode=yes worker-bee 'mkdir -p ~/.rex-job && cat > ~/.rex-job/runner.sh' < ${./rex-job-runner.sh}
+          ssh -o BatchMode=yes worker-bee 'mkdir -p ~/.rex-job && cat > ~/.rex-job/runner.sh.new && mv ~/.rex-job/runner.sh.new ~/.rex-job/runner.sh' < ${./rex-job-runner.sh}
           dir=$(ssh -o BatchMode=yes worker-bee "mkdir -p ~/$proj/logs && cd ~/$proj && pwd")
           printf '%s\n' "$*" | ssh -o BatchMode=yes worker-bee "cat > ~/$proj/logs/$job.cmd"
           rex -S "$H" new "$label" -c "$dir" -- bash "$(dirname "$dir")/.rex-job/runner.sh" "$label" "$mem" "$cpus" "$job" >/dev/null
