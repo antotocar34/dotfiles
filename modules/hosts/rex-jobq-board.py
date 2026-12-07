@@ -13,6 +13,7 @@ HOME = os.path.expanduser("~")
 L = HOME + "/.rex-job"
 UID = os.getuid()
 MEM_BUDGET, CPU_BUDGET = 26, 30
+OVERBOOK_PCT, MAX_BOOKED, RECENT_S = 80, 39, 180  # keep in sync with rex-job-runner.sh
 CG = "/sys/fs/cgroup"
 SLICE = "user.slice/user-%d.slice" % UID
 B, DIM, R, G, Y, RED, C = "\033[1m", "\033[2m", "\033[0m", "\033[32m", "\033[33m", "\033[31m", "\033[36m"
@@ -160,12 +161,18 @@ load = rd("/proc/loadavg").split()[0]
 bm = sum(j["mem"] for j in running)
 bc = sum(j["cpus"] for j in running)
 real = sum(j["rss"] or 0 for j in running)
+st = dict(x.split() for x in rd("%s/memory/%s/memory.stat" % (CG, SLICE)).splitlines() if " " in x)
+slice_rss = int(st.get("total_rss", 0)) / 2**30
+eff = slice_rss + sum(j["mem"] for j in running if time.time() - j["t0"] < RECENT_S)
+ob_lim = MEM_BUDGET * OVERBOOK_PCT / 100
 
 out = []
 bw = max(min(W - 34, 30), 8)
 out.append(B + "worker-bee jobs" + R + DIM + "  %s   load %s  %d CPUs" % (time.strftime("%H:%M:%S"), load, os.cpu_count()) + R)
-out.append("mem booked %s %2d/%dG" % (bar(bm, MEM_BUDGET, bw, Y if bm >= MEM_BUDGET else G), bm, MEM_BUDGET))
-out.append("mem in use %s %4.1fG " % (bar(real, MEM_BUDGET, bw, C), real) + DIM + "(%.0fG free on VM)" % mem_avail + R)
+out.append("mem booked %s %2d/%dG" % (bar(bm, MEM_BUDGET, bw, RED if bm > MEM_BUDGET else Y if bm == MEM_BUDGET else G), bm, MEM_BUDGET)
+           + (DIM + " overbooked" + R if bm > MEM_BUDGET else ""))
+out.append("mem in use %s %4.1fG " % (bar(slice_rss, MEM_BUDGET, bw, C), slice_rss)
+           + DIM + "(jobs %.1fG; overbook to %.0fG)" % (real, ob_lim) + R)
 out.append("cpu booked %s %2d/%d" % (bar(bc, CPU_BUDGET, bw, Y if bc >= CPU_BUDGET else G), bc, CPU_BUDGET))
 out.append("")
 
@@ -187,7 +194,8 @@ if not running:
 out.append("")
 out.append(B + Y + "QUEUED (%d)" % len(queued) + R)
 for q in sorted(queued, key=lambda q: q["t0"]):
-    why = "mem" if bm + q["mem"] > MEM_BUDGET or q["mem"] + 2 > mem_avail else "cpu"
+    fits = bm + q["mem"] <= MEM_BUDGET or (eff + q["mem"] <= ob_lim and bm + q["mem"] <= MAX_BOOKED)
+    why = "mem" if not fits or q["mem"] + 2 > mem_avail else "cpu"
     out.append("%-*s %3dG %2dcpu  waiting %s on %s" % (lw, cut(q["label"], lw), q["mem"], q["cpus"], age(time.time() - q["t0"]), why))
 if not queued:
     out.append(DIM + "  none" + R)

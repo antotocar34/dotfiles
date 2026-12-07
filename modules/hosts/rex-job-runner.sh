@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Runs one rex-job job on worker-bee (copied to ~/.rex-job/runner.sh by rex-job on every launch).
 # Usage (from ~/PROJECT): runner.sh LABEL MEM_GB CPUS JOB   -- runs logs/JOB.cmd
-#  1. Admission: memory is a hard budget: waits until booked --mem of running jobs plus this
-#     one fit in BUDGET_MEM GB and MemAvailable has room, so jobs queue instead of
-#     OOM-hanging the VM (it hung twice on 2026-12-07). CPU is soft: the job starts with
+#  1. Admission (memory): a job starts when either
+#       a) booked --mem of running jobs plus this one fits in BUDGET_MEM (26) GB, or
+#       b) overbooking: memory actually in use (user slice RSS, counting jobs started in the
+#          last 3 min at their full booking) plus this job's --mem fits in OVERBOOK_PCT (80)%
+#          of BUDGET_MEM, and total bookings stay <= MAX_BOOKED (39) GB.
+#     Either way MemAvailable must have --mem + 2 GB. Bookings are padded peaks, so (b) uses
+#     the idle part; if several jobs then peak together the 29 GB user-slice cap OOM-kills one
+#     job (a rerun), instead of the VM hanging (it hung twice on 2026-12-07). CPU is soft: the job starts with
 #     min(--cpus, free CPUs), queueing only if fewer than MIN_CPUS (2) are free.
 #  2. Enforcement: runs the job in a cgroup scope (MemoryMax, no swap, CPUQuota=granted CPUs)
 #     inside the user slice, so a job that outgrows its --mem is killed alone (rc=137).
@@ -14,6 +19,8 @@ set -o pipefail
 label=$1 mem=$2 cpus=$3 job=$4
 L=$HOME/.rex-job
 BUDGET_MEM=${REX_JOB_MEM_BUDGET:-26} BUDGET_CPU=${REX_JOB_CPU_BUDGET:-30}
+OVERBOOK_PCT=${REX_JOB_OVERBOOK_PCT:-80} MAX_BOOKED=${REX_JOB_MAX_BOOKED:-39} RECENT_S=180
+SLICE_STAT=/sys/fs/cgroup/memory/user.slice/user-$(id -u).slice/memory.stat
 mkdir -p "$L/running" logs
 log=logs/$job.log
 : > "$log"
@@ -27,12 +34,17 @@ if [ "$mem" -gt "$BUDGET_MEM" ]; then
 fi
 
 booked() {  # sum budgets of live jobs, dropping stale entries
-  used_m=0 used_c=0
+  used_m=0 used_c=0 recent_m=0 now=$(date +%s)
   for f in "$L"/running/*; do
     [ -e "$f" ] || continue
-    read -r m c p _ < "$f"
-    if kill -0 "$p" 2>/dev/null; then used_m=$((used_m + m)) used_c=$((used_c + c)); else rm -f "$f"; fi
+    read -r m c p t _ < "$f"
+    if kill -0 "$p" 2>/dev/null; then
+      used_m=$((used_m + m)) used_c=$((used_c + c))
+      [ $((now - t)) -lt $RECENT_S ] && recent_m=$((recent_m + m))
+    else rm -f "$f"; fi
   done
+  rss_mb=$(awk '$1=="total_rss"{print int($2/1048576)}' "$SLICE_STAT" 2>/dev/null); rss_mb=${rss_mb:-0}
+  eff_mb=$((rss_mb + recent_m * 1024))
 }
 
 queued=0
@@ -41,14 +53,18 @@ while :; do
   booked
   avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
   free_c=$((BUDGET_CPU - used_c)); grant=$cpus; [ "$free_c" -lt "$grant" ] && grant=$free_c
-  if [ $((used_m + mem)) -le "$BUDGET_MEM" ] && [ "$grant" -ge "$MIN_CPUS" ] && [ $((mem + 2)) -le "$avail" ]; then
+  fits=0
+  if [ $((used_m + mem)) -le "$BUDGET_MEM" ]; then fits=1
+  elif [ $((eff_mb + mem * 1024)) -le $((BUDGET_MEM * 1024 * OVERBOOK_PCT / 100)) ] && [ $((used_m + mem)) -le "$MAX_BOOKED" ]; then fits=1
+  fi
+  if [ $fits -eq 1 ] && [ "$grant" -ge "$MIN_CPUS" ] && [ $((mem + 2)) -le "$avail" ]; then
     echo "$mem $grant $$ $(date +%s) $PWD/logs/$job.log" > "$L/running/$label"
     exec 9>&-
     break
   fi
   exec 9>&-
   if [ $queued -eq 0 ]; then
-    say "QUEUED $(date +%T): needs ${mem}G (and >= ${MIN_CPUS} cpu); booked ${used_m}/${BUDGET_MEM}G ${used_c}/${BUDGET_CPU}cpu; MemAvailable ${avail}G. Starts when room frees up."
+    say "QUEUED $(date +%T): needs ${mem}G (and >= ${MIN_CPUS} cpu); booked ${used_m}/${BUDGET_MEM}G ${used_c}/${BUDGET_CPU}cpu; in use $((eff_mb / 1024))G (overbook limit $((BUDGET_MEM * OVERBOOK_PCT / 100))G); MemAvailable ${avail}G. Starts when room frees up."
     queued=1
   fi
   sleep 30
