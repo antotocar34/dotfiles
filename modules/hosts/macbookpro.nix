@@ -43,7 +43,16 @@ lib.recursiveUpdate configuration {
         jq=${lib.getExe pkgs.jq}
         anchor=''${1:-''${REX_BLOCK:-}}
         [ -n "$anchor" ] || anchor=$(rex whoami --json | $jq -r .block_id)
-        all=$(rex block ls -A --json)
+        session=''${2:-}
+        if [ -z "$session" ]; then
+          for s in $(rex ls --json | $jq -r '.sessions[].session_id'); do
+            if rex block ls -s "$s" --json | $jq -e --arg b "$anchor" 'any(.blocks[]; .block_id == $b)' >/dev/null; then
+              session=$s; break
+            fi
+          done
+        fi
+        [ -n "$session" ] || { echo "rex-sysmon: block $anchor not found" >&2; exit 1; }
+        all=$(rex block ls -s "$session" --json)
         win=$($jq -r --arg b "$anchor" '.blocks[] | select(.block_id == $b) | .window_id' <<<"$all")
         [ -n "$win" ] || { echo "rex-sysmon: block $anchor not found" >&2; exit 1; }
         open=$($jq -r --arg w "$win" '.blocks[] | select(.window_id == $w and ((.label // "") | startswith("sysmon-"))) | .block_id' <<<"$all")
@@ -129,7 +138,7 @@ lib.recursiveUpdate configuration {
             keywords = "btop cpu memory ram load dashboard worker-bee monitor",
             run = function(ctx)
               if ctx.block_id == nil then error("sysmon: focus a pane first", 0) end
-              local _, err = rex.exec.start({ "${lib.getExe rexSysmon}", ctx.block_id }, { detach = true })
+              local _, err = rex.exec.start({ "${lib.getExe rexSysmon}", ctx.block_id, ctx.session_id }, { detach = true })
               if err ~= nil then error("sysmon: " .. tostring(err), 0) end
             end,
           }
