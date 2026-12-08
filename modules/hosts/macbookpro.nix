@@ -111,6 +111,25 @@ lib.recursiveUpdate configuration {
         export PATH=/usr/bin:/bin:$PATH REX_BIN="''${REX_BIN:-${rexBin}}"
         exec ${pkgs.python3}/bin/python3 ${./rex-session-ref.py} "$@"
       '';
+      # ⌃⌘B: the master board (~/work/master/master.py pane): which Rex tabs need me, what's working,
+      # worker-bee, parked work and loose ends. No LLM: refreshes every 30 s; click a row to jump to
+      # that tab (or resume a closed/parked Copilot session in a new Rex session).
+      rexBoardEnv = ''
+        export PATH="${builtins.dirOf rexBin}:${host.homedir}/.nix-profile/bin:/usr/bin:/bin:$PATH"
+        cd "${host.homedir}/work/master"
+      '';
+      rexBoardCmd = pkgs.writeShellScript "rex-board-pane" ''
+        ${rexBoardEnv}
+        exec ${lib.getExe pkgs.uv} run -q master.py pane "$@"
+      '';
+      rexBoardOpen = pkgs.writeShellScript "rex-board-open" ''
+        ${rexBoardEnv}
+        exec ${lib.getExe pkgs.uv} run -q master.py open "$2" >>"${host.homedir}/Library/Logs/rex-board-open.log" 2>&1
+      '';
+      rexBoard = mkRexToggle "rex-board" "board" ''
+        rex split -b "$anchor" --split=right --ratio 40 --label board-master --focus=false -- \
+          ${rexJobqViewBin}/bin/rex-jobq-view --local ${rexBoardCmd} ${rexBoardOpen} >/dev/null
+      '';
       rexJobq = mkRexToggle "rex-jobq" "jobq" ''
         rex split -b "$anchor" --split=right --ratio 40 --label jobq-worker-bee --focus=false -- ${rexJobqView} >/dev/null
       '';
@@ -220,6 +239,21 @@ lib.recursiveUpdate configuration {
           }
           rex.bind("ctrl+cmd+j", "jobq_toggle")
 
+          -- Master board pane, see rex-board.
+          rex.action{
+            name = "board_toggle",
+            title = "Master Board: Show / Stow",
+            description = "Toggle the master board (tabs that need me, working, worker-bee, loose ends) right of the focused pane.",
+            category = "Sessions",
+            keywords = "master board dashboard attention stale loose ends sessions tabs",
+            run = function(ctx)
+              if ctx.block_id == nil then error("board: focus a pane first", 0) end
+              local _, err = rex.exec.start({ "${lib.getExe rexBoard}", ctx.block_id, ctx.session_id }, { detach = true })
+              if err ~= nil then error("board: " .. tostring(err), 0) end
+            end,
+          }
+          rex.bind("ctrl+cmd+b", "board_toggle")
+
           -- Refer to a Rex session in a prompt, see rex-session-ref.
           rex.action{
             name = "session_ref",
@@ -255,6 +289,7 @@ lib.recursiveUpdate configuration {
         (pkgs.callPackage ../../mypkgs/leaf { })
         rexSysmon
         rexJobq
+        rexBoard
         rexSessionRef
         wbEnsureUp
         wbAwake

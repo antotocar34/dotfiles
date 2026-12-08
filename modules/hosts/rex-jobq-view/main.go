@@ -2,6 +2,10 @@
 // to open its log in the "jobs" Rex session.
 //
 // Usage: rex-jobq-view BOARD_PY OPENER
+//        rex-jobq-view --local BOARD_CMD OPENER   (the ⌃⌘B master board)
+//
+// With --local, BOARD_CMD runs on this machine as `BOARD_CMD COLUMNS ROWS` every 30 s and prints
+// the same format; OPENER is called with KEY TARGET of the clicked row.
 //
 // Every 5 s it pipes BOARD_PY (rex-jobq-board.py) to python3 on worker-bee over ssh. The board
 // ends with "\x1e" + JSON [[line, label, log], ...]; activating a job runs OPENER LABEL LOG
@@ -27,6 +31,8 @@ const hint = "click a job, or ↑/↓ + Enter, to open its log (Rex session 'job
 
 var (
 	board, opener string
+	local         bool
+	interval      = 5 * time.Second
 	sgr           = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 	home, _       = os.UserHomeDir()
 )
@@ -57,6 +63,12 @@ type model struct {
 // The last good board is cached locally so a new pane shows it at once instead of waiting
 // for ssh + the board script.
 var cachePath = filepath.Join(home, ".cache", "rex-jobq", "last.out")
+
+func runLocal(ctx context.Context, w, h int, out, errb *bytes.Buffer) error {
+	c := exec.CommandContext(ctx, board, fmt.Sprint(w-1), fmt.Sprint(h-1))
+	c.Stdout, c.Stderr = out, errb
+	return c.Run()
+}
 
 func parse(out string) (boardMsg, error) {
 	text, meta, _ := strings.Cut(out, "\x1e")
@@ -121,9 +133,12 @@ func fetch(w, h int) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		f, err := os.Open(board)
 		var out, errb bytes.Buffer
-		if err == nil {
+		var err error
+		var f *os.File
+		if local {
+			err = runLocal(ctx, w, h, &out, &errb)
+		} else if f, err = os.Open(board); err == nil {
 			defer f.Close()
 			c := exec.CommandContext(ctx, "/usr/bin/ssh", sshArgs(fmt.Sprintf("python3 - %d %d", w-1, h-1))...)
 			c.Env = append(os.Environ(), "WB_NO_WAKE=1")
@@ -150,6 +165,9 @@ func fetch(w, h int) tea.Cmd {
 		if len(e) > 200 {
 			e = e[:200]
 		}
+		if local {
+			return boardMsg{lines: []string{"board failed: " + e}, jobs: map[int]job{}}
+		}
 		return boardMsg{lines: []string{
 			fmt.Sprintf("worker-bee unreachable (%s): %s", time.Now().Format("15:04:05"), vmStatus()),
 			"💤 if SUSPENDED: any ssh to worker-bee, rex-job or wb-awake wakes it. Dashboards don't.",
@@ -157,7 +175,7 @@ func fetch(w, h int) tea.Cmd {
 	}
 }
 
-func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
+func tick() tea.Cmd { return tea.Tick(interval, func(time.Time) tea.Msg { return tickMsg{} }) }
 
 func (m model) Init() tea.Cmd { return loadCache } // first fetch waits for the window size
 
@@ -240,6 +258,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "r":
+			return m, fetch(m.w, m.h)
 		case "up", "k":
 			if len(labs) > 0 {
 				if cur < 0 {
@@ -264,6 +284,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) View() string {
 	if !m.loaded {
+		if local {
+			return "loading master board…"
+		}
 		return "loading worker-bee jobs…"
 	}
 	h := max(1, m.h-1)
@@ -289,6 +312,9 @@ func (m model) View() string {
 		b.WriteString("\n")
 	}
 	foot := hint
+	if local {
+		foot = "click a row to jump to it · refreshes every 30 s · r refresh · q quit"
+	}
 	if m.msg != "" {
 		foot = m.msg
 	} else if !m.cached.IsZero() {
@@ -302,11 +328,16 @@ func (m model) View() string {
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: rex-jobq-view BOARD_PY OPENER")
+	args := os.Args[1:]
+	if len(args) == 3 && args[0] == "--local" {
+		local, interval, args = true, 30*time.Second, args[1:]
+		cachePath = filepath.Join(home, ".cache", "rex-board", "last.out")
+	}
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: rex-jobq-view [--local] BOARD OPENER")
 		os.Exit(2)
 	}
-	board, opener = os.Args[1], os.Args[2]
+	board, opener = args[0], args[1]
 	p := tea.NewProgram(model{}, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
