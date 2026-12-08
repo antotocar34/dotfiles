@@ -12,8 +12,9 @@
       home.sessionVariables =
         let
           inherit (lib.strings) join;
-          # toString: interpolating the path makes iets re-hash all of nixpkgs (~100 s) every eval
-          nixpkgs = "nixpkgs=${toString pkgs.path}";
+          # Not ${pkgs.path}: interpolating that path value makes iets re-hash all of nixpkgs
+          # (~100 s) every eval. The input's outPath is the same store path, with GC context.
+          nixpkgs = "nixpkgs=${inputs.nixpkgs.outPath}";
           home-manager = "home-manager=${inputs.home-manager.outPath}";
           # acpkgs="acpkgs=${inputs.acpkgs.outPath}"; Need to add flake-compat
           configFlake = "config-flake=${./..}"; # options don't work because of flake-parts
