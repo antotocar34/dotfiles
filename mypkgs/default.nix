@@ -32,6 +32,25 @@ in
     excludeShellChecks = [ "SC2016" ];
   };
 
+  # GitHub Copilot CLI at the version pinned in copilot-cli.json (bump: `just copilot-bump`).
+  # Reuses nixpkgs' build recipe, which lags upstream releases. License is dropped from meta
+  # so it builds without NIXPKGS_ALLOW_UNFREE (worker-bee switches are pure); it is unfree.
+  copilot-cli =
+    let
+      pin = l.importJSON ./copilot-cli.json;
+      system = pkgs.stdenv.hostPlatform.system;
+    in
+    pkgs.github-copilot-cli.overrideAttrs (old: {
+      version = pin.version;
+      src = pkgs.fetchurl {
+        url = "https://github.com/github/copilot-cli/releases/download/v${pin.version}/github-copilot-${pin.version}-${
+          if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "linux"
+        }-${if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x64"}.tgz";
+        hash = pin.hashes.${system} or (throw "copilot-cli: no hash for ${system}");
+      };
+      meta = removeAttrs old.meta [ "license" ];
+    });
+
   # copilot and tmux are taken from PATH so the user's installed versions are used.
   copilot-sessions = pkgs.writeShellApplication {
     name = "copilot-sessions";

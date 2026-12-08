@@ -60,6 +60,7 @@
         # mypkgs.rclone-backup
         mypkgs.ask
         mypkgs.copilot-sessions
+        mypkgs.copilot-cli # pinned in mypkgs/copilot-cli.json; bump with `just copilot-bump`
         jq
         just
         pirate-get

@@ -190,3 +190,7 @@ debug_agenix:
     done
 
 
+
+# Pin mypkgs.copilot-cli to the latest GitHub release (or `just copilot-bump 1.0.123`), then switch.
+copilot-bump version="":
+    ./mypkgs/update-copilot-cli.sh {{version}}
