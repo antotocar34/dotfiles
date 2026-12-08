@@ -12,7 +12,24 @@ develop:
 
 switch:
     #!/usr/bin/env bash
-    NIXPKGS_ALLOW_UNFREE=1 home-manager switch -b old_version --impure --flake .#$HOSTNAME
+    # Same as `home-manager switch -b old_version --impure --flake .#$HOSTNAME`, but
+    # evaluates/builds with iets (~4x faster eval than nix). Falls back to
+    # home-manager if iets is missing or fails (e.g. first bootstrap).
+    set -uo pipefail
+    export NIXPKGS_ALLOW_UNFREE=1
+    hm() { home-manager switch -b old_version --impure --flake .#$HOSTNAME \
+             --option extra-substituters https://cache.numtide.com \
+             --option extra-trusted-public-keys niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=; }
+    command -v iets >/dev/null || { echo "iets not found; using home-manager" >&2; hm; exit; }
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    # iets' git cache uses bare repos, which safe.bareRepository=explicit blocks
+    if ! GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
+         iets build --impure -o "$work/generation" ".#homeConfigurations.$HOSTNAME.activationPackage" >/dev/null; then
+        echo "iets build failed; falling back to home-manager" >&2; hm; exit
+    fi
+    gen=$(readlink -f "$work/generation")
+    nix-env --profile "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profiles/home-manager" --set "$gen"
+    HOME_MANAGER_BACKUP_EXT=old_version "$gen/activate" --driver-version 1
     # @just diff || exit 0
 
 build:

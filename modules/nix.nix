@@ -12,7 +12,8 @@
       home.sessionVariables =
         let
           inherit (lib.strings) join;
-          nixpkgs = "nixpkgs=${pkgs.path}";
+          # toString: interpolating the path makes iets re-hash all of nixpkgs (~100 s) every eval
+          nixpkgs = "nixpkgs=${toString pkgs.path}";
           home-manager = "home-manager=${inputs.home-manager.outPath}";
           # acpkgs="acpkgs=${inputs.acpkgs.outPath}"; Need to add flake-compat
           configFlake = "config-flake=${./..}"; # options don't work because of flake-parts
@@ -26,7 +27,11 @@
           ];
         };
 
-      home.packages = with pkgs; [ nix-output-monitor ];
+      home.packages = [
+        pkgs.nix-output-monitor
+        # Fast Rust Nix evaluator; `just switch` uses it to build the generation
+        inputs.iets.packages.${system}.default
+      ];
 
       nix = lib.mkIf (!host.isNixos) {
         package = pkgs.nix;
@@ -52,6 +57,10 @@
           auto-optimise-store = true;
           fallback = true;
           keep-outputs = true;
+          extra-substituters = [ "https://cache.numtide.com" ];
+          extra-trusted-public-keys = [
+            "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+          ];
         };
         registry = {
           nixpkgs.flake = inputs.nixpkgs;

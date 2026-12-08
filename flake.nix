@@ -63,6 +63,9 @@
     # Rex terminal multiplexer (the macOS app ships its own CLI; worker-bee runs the server from this).
     rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
 
+    # Fast Nix evaluator used by `just switch`. No nixpkgs.follows, so it hits cache.numtide.com.
+    iets.url = "github:numtide/iets";
+
     monaco-nf.url = "github:thep0y/monaco-nerd-font";
     monaco-nf.inputs.nixpkgs.follows = "nixpkgs";
   };
