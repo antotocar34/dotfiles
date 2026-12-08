@@ -287,6 +287,7 @@ lib.recursiveUpdate configuration {
 
       home.packages = [
         (pkgs.callPackage ../../mypkgs/leaf { })
+        (pkgs.callPackage ../../mypkgs/mdmath { })
         rexSysmon
         rexJobq
         rexBoard
