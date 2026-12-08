@@ -22,7 +22,6 @@
     # determinate-nix.inputs.nixpkgs.follows = "nixpkgs";
     # determinate-nix.inputs.flake-parts.follows = "flake-parts";
 
-    flake-compat.url = "github:NixOS/flake-compat";
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:vic/import-tree";
 
@@ -36,12 +35,15 @@
 
     my-neovim = {
       url = "github:antotocar34/nvim-nix/nixCats";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     agenix = {
       url = "github:ryantm/agenix";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
+      inputs.darwin.follows = ""; # nix-darwin, unused
+      inputs.systems.follows = "acpkgs/flake-utils/systems";
     };
 
     agefs = {
@@ -49,25 +51,20 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # This captures my plasma settings
-    plasma-manager.url = "github:nix-community/plasma-manager";
-    plasma-manager.inputs.nixpkgs.follows = "nixpkgs";
-    plasma-manager.inputs.home-manager.follows = "home-manager";
-
     nix-index-database.url = "github:nix-community/nix-index-database";
     nix-index-database.inputs.nixpkgs.follows = "nixpkgs";
 
     nixgl.url = "github:guibou/nixGL";
     nixgl.inputs.nixpkgs.follows = "nixpkgs";
+    nixgl.inputs.flake-utils.follows = "acpkgs/flake-utils";
 
     # Rex terminal multiplexer (the macOS app ships its own CLI; worker-bee runs the server from this).
     rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
 
     # Fast Nix evaluator used by `just switch`. No nixpkgs.follows, so it hits cache.numtide.com.
+    # TODO: switch to pkgs.iets (and drop this input + the numtide cache) once nixos-unstable has it
+    # (added to nixpkgs master 2026-12-03; channel was still at 2026-12-01 on 2026-12-08).
     iets.url = "github:numtide/iets";
-
-    monaco-nf.url = "github:thep0y/monaco-nerd-font";
-    monaco-nf.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =

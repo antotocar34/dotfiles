@@ -8,9 +8,9 @@
     }@args:
     let
       pinentryPlatformAppropriate =
-        if pkgs.stdenv.isDarwin then
+        if pkgs.stdenv.hostPlatform.isDarwin then
           pkgs.pinentry_mac
-        else if pkgs.stdenv.isLinux && args.host.isDesktop then
+        else if pkgs.stdenv.hostPlatform.isLinux && args.host.isDesktop then
           pkgs.pinentry-qt
         else
           pkgs.pinentry-curses;
@@ -18,7 +18,7 @@
     {
       programs.rbwProfile.personal =
         let
-          kdfIterations = if pkgs.stdenv.isDarwin then 8 else 64;
+          kdfIterations = if pkgs.stdenv.hostPlatform.isDarwin then 8 else 64;
           hardware_bound_key = myLib.getSecret config "rbw_key";
         in
         {
@@ -36,7 +36,7 @@
         };
       programs.rbwProfile.test =
         let
-          kdfIterations = if pkgs.stdenv.isDarwin then 8 else 64;
+          kdfIterations = if pkgs.stdenv.hostPlatform.isDarwin then 8 else 64;
           hardware_bound_key = myLib.getSecret config "rbw_key";
         in
         {

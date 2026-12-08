@@ -13,7 +13,7 @@
     let
       nixGL = inputs.nixgl.packages.${system}.default;
       wrapWithNixGLFull = myLib.wrapWithNixGLFull pkgs;
-      isDesktopLinux = host.isDesktop && pkgs.stdenv.isLinux;
+      isDesktopLinux = host.isDesktop && pkgs.stdenv.hostPlatform.isLinux;
     in
     {
       home.packages = lib.mkIf isDesktopLinux (

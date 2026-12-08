@@ -6,7 +6,7 @@
       lib = pkgs.lib;
       wrapper = pkgs.writeShellScriptBin name ''
         set -euo pipefail
-        ${lib.optionalString pkgs.stdenv.isDarwin ''
+        ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
           # Self-heal if macOS purged the agenix temp dir: re-run agenix and wait briefly.
           if [ ! -r "${secretFile}" ]; then
             echo "${name}: secret missing, re-running agenix..." >&2

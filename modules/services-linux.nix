@@ -2,7 +2,7 @@
   flake.modules.homeManager.desktop =
     { pkgs, lib, ... }:
     {
-      systemd.user.services = lib.mkIf pkgs.stdenv.isLinux {
+      systemd.user.services = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
         flameshot = {
           Unit.Description = "";
           Service.Type = "simple";

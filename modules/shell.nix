@@ -20,7 +20,7 @@
           ''
             . <(cat ${../homedir/.config/bash_shortcuts}/*.bash)
           ''
-          + lib.optionalString pkgs.stdenv.isDarwin ''
+          + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
             # export SHELL="/opt/homebrew/bin/bash"
             export CLICOLOR=1
             export LSCOLORS=GxFxCxDxBxegedabagaced

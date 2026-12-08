@@ -22,7 +22,7 @@
         }
       );
     in
-    lib.mkIf pkgs.stdenv.isDarwin {
+    lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       # `defaults import` merges, so Rex's own state keys (window frames, last session,
       # activity alerts) are left alone.
       targets.darwin.defaults."com.superlogical.rex" = {

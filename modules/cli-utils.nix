@@ -3,7 +3,7 @@
     { pkgs, lib, ... }:
     {
 
-      home = lib.mkIf pkgs.stdenv.isLinux ({
+      home = lib.mkIf pkgs.stdenv.hostPlatform.isLinux ({
         aliases = {
           "open" = "mimeo";
           "sys" = "systemctl --user";

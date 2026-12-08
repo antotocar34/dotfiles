@@ -38,7 +38,7 @@
         package = pkgs.nix;
         # TODO: Couldn't make this work well
         # package =
-        # if !pkgs.stdenv.isDarwin
+        # if !pkgs.stdenv.hostPlatform.isDarwin
         #   then pkgs.nix
         #   else inputs.determinate-nix.packages.${system}.nix; # TODO can I replace this with determinate nix when necessary?
         settings = {

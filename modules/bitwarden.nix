@@ -35,9 +35,9 @@
       programs.rbw =
         let
           pinentryPlatformAppropriate =
-            if pkgs.stdenv.isDarwin then
+            if pkgs.stdenv.hostPlatform.isDarwin then
               pkgs.pinentry_mac
-            else if pkgs.stdenv.isLinux && host.isDesktop then
+            else if pkgs.stdenv.hostPlatform.isLinux && host.isDesktop then
               pkgs.pinentry-qt
             else
               pkgs.pinentry-curses;
@@ -66,7 +66,7 @@
     {
       age.secrets.rbw_key = {
         file =
-          if pkgs.stdenv.isDarwin then
+          if pkgs.stdenv.hostPlatform.isDarwin then
             ./private/_secrets/base_secrets/rbw_kingmbp_touchid_age_key.age
           else
             (throw "please generate a tpm key for this device");

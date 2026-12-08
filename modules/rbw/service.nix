@@ -11,7 +11,7 @@
     in
     {
 
-      systemd.user.services = lib.mkIf pkgs.stdenv.isLinux {
+      systemd.user.services = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
         rbw-agent = {
           Unit.Description = "rbw agent";
           Service.Type = "oneshot";
@@ -20,7 +20,7 @@
         };
       };
 
-      launchd.agents.rbw-agent = lib.mkIf pkgs.stdenv.isDarwin {
+      launchd.agents.rbw-agent = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         enable = true;
         config = {
           ProgramArguments = [ rbw-agent-bin ];

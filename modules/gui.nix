@@ -28,7 +28,7 @@
           shell_integration no-rc no-cursor
           shell ${pkgs.bash}/bin/bash
           ''; # lib.readFile ../homedir/.config/kitty/_kitty.confkitty.conf;
-          package = if pkgs.stdenv.isLinux then myLib.wrapWithNixGL pkgs nixGL pkgs.kitty else pkgs.kitty;
+          package = if pkgs.stdenv.hostPlatform.isLinux then myLib.wrapWithNixGL pkgs nixGL pkgs.kitty else pkgs.kitty;
         };
 
       programs.firefox.enable = true;
