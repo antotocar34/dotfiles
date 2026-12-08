@@ -58,9 +58,14 @@
           auto-optimise-store = true;
           fallback = true;
           keep-outputs = true;
-          extra-substituters = [ "https://cache.numtide.com" ];
+          # flake.nix nixConfig is ignored (accept-flake-config = false), so the acpkgs cache must be set here.
+          extra-substituters = [
+            "https://cache.numtide.com"
+            "https://antoinecarnec.cachix.org"
+          ];
           extra-trusted-public-keys = [
             "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+            "antoinecarnec.cachix.org-1:wQ75D1HEpoDPkzyOIIXJQk3nQRVMwE0NaQi/lPVlE7E="
           ];
         };
         registry = {

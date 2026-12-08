@@ -18,8 +18,8 @@ switch:
     set -uo pipefail
     export NIXPKGS_ALLOW_UNFREE=1
     hm() { home-manager switch -b old_version --impure --flake .#$HOSTNAME \
-             --option extra-substituters https://cache.numtide.com \
-             --option extra-trusted-public-keys niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=; }
+             --option extra-substituters "https://cache.numtide.com https://antoinecarnec.cachix.org" \
+             --option extra-trusted-public-keys "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g= antoinecarnec.cachix.org-1:wQ75D1HEpoDPkzyOIIXJQk3nQRVMwE0NaQi/lPVlE7E="; }
     command -v iets >/dev/null || { echo "iets not found; using home-manager" >&2; hm; exit; }
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
     # iets' git cache uses bare repos, which safe.bareRepository=explicit blocks
