@@ -88,9 +88,11 @@ export OMP_NUM_THREADS=$cpus MKL_NUM_THREADS=$cpus OPENBLAS_NUM_THREADS=$cpus NU
 export -p > "logs/.$job.env"   # sudo resets the environment; the scope re-sources it
 unit="rexjob-$label"
 sudo -n systemctl stop "$unit.scope" 2>/dev/null   # a stale scope with this name would block systemd-run
-sudo -n systemd-run --quiet --scope --unit="$unit" --slice="user-$(id -u).slice" --uid="$(id -u)" --gid="$(id -g)" \
+# runuser, not systemd-run --uid/--gid: those drop the supplementary groups (the job got groups
+# {user, root} and lost google-sudoers, so a rex-job launched from inside a rex-job failed on sudo).
+sudo -n systemd-run --quiet --scope --unit="$unit" --slice="user-$(id -u).slice" \
   -p MemoryMax="${mem}G" -p MemorySwapMax=0 -p CPUQuota="$((cpus * 100))%" \
-  -- bash -c 'cd "$1" && . "logs/.$2.env" && exec bash "logs/$2.cmd"' _ "$PWD" "$job" >> "$log" 2>&1
+  -- runuser -u "$(id -un)" -- bash -c 'cd "$1" && . "logs/.$2.env" && exec bash "logs/$2.cmd"' _ "$PWD" "$job" >> "$log" 2>&1
 rc=$?   # no `| tee`: orphaned workers would hold the pipe open and the runner would never finish
 # Worker processes outlive their parent when it dies (e.g. OOM-killed master): they would keep
 # using CPU/RAM with no booking. Kill whatever is left in the job's scope.
