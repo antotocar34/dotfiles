@@ -130,6 +130,11 @@ lib.recursiveUpdate configuration {
         rex split -b "$anchor" --split=right --ratio 40 --label board-master --focus=false -- \
           ${rexJobqViewBin}/bin/rex-jobq-view --local ${rexBoardCmd} ${rexBoardOpen} >/dev/null
       '';
+      # ⌃⌘S: pick a swarm run (laptop or worker-bee) and switch to its Rex dashboard session.
+      rexSwarm = pkgs.writeShellScript "rex-swarm" ''
+        export PATH="${builtins.dirOf rexBin}:${host.homedir}/.local/bin:${host.homedir}/.nix-profile/bin:/usr/bin:/bin:$PATH"
+        exec ${pkgs.bash}/bin/bash "${host.homedir}/.copilot/skills/swarm/swarm.sh" "$@"
+      '';
       rexJobq = mkRexToggle "rex-jobq" "jobq" ''
         rex split -b "$anchor" --split=right --ratio 40 --label jobq-worker-bee --focus=false -- ${rexJobqView} >/dev/null
       '';
@@ -283,6 +288,32 @@ lib.recursiveUpdate configuration {
             end,
           }
           rex.bind("ctrl+cmd+r", "session_ref")
+
+          -- Open a swarm run's dashboard session (swarm skill, swarm_view.py).
+          rex.action{
+            name = "swarm_view",
+            title = "Swarm: Open Run…",
+            description = "Pick a swarm run (laptop or worker-bee) and switch to its Rex dashboard session.",
+            category = "Sessions",
+            keywords = "swarm agents lead helpers dashboard run worker-bee",
+            run = function(ctx)
+              local r = rex.exec({ "${rexSwarm}", "runs" }, { timeout = 20 })
+              if r == nil or not r.ok then
+                error("swarm: couldn't list runs: " .. tostring(r and r.stderr), 0)
+              end
+              local runs = rex.json.decode(r.stdout or "[]")
+              if #runs == 0 then error("swarm: no runs found", 0) end
+              local items = {}
+              for _, it in ipairs(runs) do
+                table.insert(items, { id = it.id, title = it.title, subtitle = it.subtitle, detail = it.detail })
+              end
+              local picked = rex.ui.pick{ title = "Swarm runs", placeholder = "Search swarm runs", items = items }
+              if type(picked) ~= "string" then return end
+              local _, err = rex.exec.start({ "${rexSwarm}", "view", picked }, { detach = true })
+              if err ~= nil then error("swarm: " .. tostring(err), 0) end
+            end,
+          }
+          rex.bind("ctrl+cmd+s", "swarm_view")
         '';
 
       home.packages = [
