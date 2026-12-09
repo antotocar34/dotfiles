@@ -29,14 +29,6 @@
           puush = "push --force-with-lease";
         };
 
-        settings = {
-          "diff \"nbdiff\"".command = "${pkgs.python313Packages.nbdime}/bin/git-nbdiffdriver diff";
-        };
-
-        attributes = [
-          "*.ipynb diff=nbdiff"
-        ];
-
         settings.user.name = info.name;
         settings.user.email = info.email;
 

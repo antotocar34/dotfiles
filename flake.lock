@@ -207,11 +207,11 @@
         "plugins-nord": "plugins-nord"
       },
       "locked": {
-        "lastModified": 1796743235,
-        "narHash": "sha256-z/3uxfmXktjKi1a44zMWTI1eg9hJVUwWEi2MlFjburQ=",
+        "lastModified": 1796816330,
+        "narHash": "sha256-yKhIBznT4KdcUv1OzU5zagiaeglI6/w8NpHZXbE7WH8=",
         "owner": "antotocar34",
         "repo": "nvim-nix",
-        "rev": "0e39ef85bed1371238b836f22a1ec2c90d5be58c",
+        "rev": "b7e6d401ac02bd9f304c4ad56a36574c7258358e",
         "type": "github"
       },
       "original": {

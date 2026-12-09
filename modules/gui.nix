@@ -31,7 +31,5 @@
           package = if pkgs.stdenv.hostPlatform.isLinux then myLib.wrapWithNixGL pkgs nixGL pkgs.kitty else pkgs.kitty;
         };
 
-      programs.firefox.enable = true;
-
     };
 }
