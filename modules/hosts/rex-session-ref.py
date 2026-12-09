@@ -11,6 +11,8 @@ A reference looks like
 import glob
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -34,32 +36,83 @@ def short(p):
     return p.replace(HOME, "~", 1) if p and p.startswith(HOME) else (p or "")
 
 
-def copilot_by_pid():
-    """pid (and its parent/grandparent, e.g. a bash wrapper Rex sees as owner) -> copilot session id."""
-    locks = {}
+def process_table():
+    """pid -> (ppid, args) for every process."""
+    ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
+    out = {}
+    for line in ps.splitlines():
+        a = line.split(None, 2)
+        if len(a) >= 2 and a[0].isdigit() and a[1].isdigit():
+            out[int(a[0])] = (int(a[1]), a[2] if len(a) > 2 else "")
+    return out
+
+
+def copilot_by_pid(procs):
+    """(pid -> copilot session id, live session ids -> pid). A pid also maps its parent/grandparent
+    (e.g. a bash wrapper or tmux pane shell). A process hosting several sessions (a Principal plus the
+    Orchestrator it created in-process) maps to the session that wasn't created by another one."""
+    live = {}
     for f in glob.glob(os.path.join(STATE, "*", "inuse.*.lock")):
         try:
             pid = int(f.rsplit(".", 2)[-2])
             os.kill(pid, 0)
         except (ValueError, ProcessLookupError, PermissionError):
             continue
-        locks[pid] = os.path.basename(os.path.dirname(f))
+        live[os.path.basename(os.path.dirname(f))] = pid
+    locks = {}
+    for cid, pid in sorted(live.items(), key=lambda kv: bool(workspace(kv[0]).get("created_by_session_id"))):
+        locks.setdefault(pid, cid)
     out = dict(locks)
-    if locks:
-        ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
-        parent = {}
-        for line in ps.splitlines():
-            a = line.split()
-            if len(a) == 2:
-                parent[int(a[0])] = int(a[1])
-        for pid, sid in locks.items():
-            p = pid
-            for _ in range(3):
-                p = parent.get(p, 1)
-                if p <= 1:
-                    break
-                out.setdefault(p, sid)
+    for pid, sid in locks.items():
+        p = pid
+        for _ in range(3):
+            p = procs.get(p, (1, ""))[0]
+            if p <= 1:
+                break
+            out.setdefault(p, sid)
+    return out, live
+
+
+def tmux_panes():
+    """tmux session name -> [pane pids], over every tmux server socket of this user."""
+    tmux = shutil.which("tmux") or next((t for t in (HOME + "/.nix-profile/bin/tmux", "/opt/homebrew/bin/tmux")
+                                         if os.path.exists(t)), None)
+    out = {}
+    if not tmux:
+        return out
+    tmpdir = os.environ.get("TMUX_TMPDIR", "/tmp")
+    for sock in glob.glob(os.path.join(tmpdir, "tmux-%d" % os.getuid(), "*")):
+        r = subprocess.run([tmux, "-S", sock, "list-panes", "-a", "-F", "#{session_name} #{pane_pid}"],
+                           capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            name, _, pid = line.rpartition(" ")
+            if pid.isdigit():
+                out.setdefault(name, []).append(int(pid))
     return out
+
+
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
+def resolve_pid(pid, procs, by_pid, panes):
+    """Copilot session behind a terminal's foreground process: (cid, how) with how in
+    {"", "tmux NAME", "view"}; "view" = a pane watching a session's state dir (watcher, status pane)."""
+    if pid in by_pid:
+        return by_pid[pid], ""
+    args = procs.get(pid, (0, ""))[1]
+    m = re.search(r"\btmux\b.*\ba(?:ttach)?(?:-session)?\b.*?-t\s*(\S+)", args)
+    if m:
+        name = m.group(1).split(":")[0]
+        for pp in panes.get(name, []):
+            if pp in by_pid:
+                return by_pid[pp], "tmux " + name
+            kids = [c for c, (ppid, _) in procs.items() if ppid == pp and c in by_pid]
+            if kids:
+                return by_pid[kids[0]], "tmux " + name
+    m = re.search(r"session-state/(" + UUID + ")", args)
+    if m:
+        return m.group(1), "view"
+    return None, ""
 
 
 def workspace(cid):
@@ -70,14 +123,16 @@ def workspace(cid):
     d = {}
     for line in t.splitlines():
         k, _, v = line.partition(": ")
-        if k in ("cwd", "name", "summary"):
+        if k in ("cwd", "name", "summary", "created_by_session_id"):
             d[k] = v.strip().strip("'\"")
     return d
 
 
 def local_items(host):
     me = os.environ.get("REX_BLOCK")
-    by_pid = copilot_by_pid()
+    procs = process_table()
+    by_pid, live = copilot_by_pid(procs)
+    panes = tmux_panes()
     items = []
     tag = "rex" if host == "laptop" else "rex@" + host
     sessions = rexj("ls", "--json").get("sessions", [])
@@ -90,8 +145,7 @@ def local_items(host):
                 wlabel = "" if wlabel.startswith("Window ") else wlabel
                 for layer in w.get("layers", []):
                     for b in layer.get("blocks", []):
-                        if b["block_id"] != me:
-                            blocks.append((s["session_id"], wlabel, b))
+                        blocks.append((s["session_id"], wlabel, b))
 
         def probe(x):
             sid, wlabel, b = x
@@ -99,10 +153,19 @@ def local_items(host):
             st = (rexj("block", "call", "-s", sid, "-b", bid, "program_status", "{}").get("records") or [{}])[0]
             title = rexj("block", "call", "-s", sid, "-b", bid, "title", "{}").get("title", "")
             title = title.replace(" - GitHub Copilot", "").replace(" - Waiting for background agents", "")
+            cid, how = by_pid.get((st.get("owner") or {}).get("pid")), ""
+            if not cid:
+                pr = rexj("block", "call", "-s", sid, "-b", bid, "process", "{}")
+                for pid in dict.fromkeys((pr.get(k) or {}).get("pid") for k in ("foreground", "child")):
+                    cid, how = resolve_pid(pid, procs, by_pid, panes)
+                    if cid:
+                        break
             return dict(sid=sid, bid=bid, wlabel=wlabel, blabel=b.get("label") or "", app=st.get("app"),
-                        state=st.get("state"), title=title, cid=by_pid.get((st.get("owner") or {}).get("pid")))
+                        state=st.get("state"), title=title, cid=cid, how=how)
 
         probed = list(ex.map(probe, blocks))
+    shown = {r["cid"] for r in probed if r["cid"]}
+    probed = [r for r in probed if r["bid"] != me]
     for s in sessions:
         sid, label = s["session_id"], s.get("label") or s["session_id"]
         rows = [r for r in probed if r["sid"] == sid]
@@ -111,6 +174,9 @@ def local_items(host):
         blank = lambda r: not (r["cid"] or r["app"] or r["title"])
         rows = [r for r in rows if not blank(r) or not any(o is not r and o["wlabel"] == r["wlabel"] and not blank(o)
                                                             for o in rows)]
+        # a status/watcher pane next to a Copilot session in the same tab adds nothing
+        rows = [r for r in rows if r["how"] != "view" or not any(
+            o is not r and o["wlabel"] == r["wlabel"] and o["cid"] and o["how"] != "view" for o in rows)]
         for r in rows:
             ws = workspace(r["cid"]) if r["cid"] else {}
             tab = r["wlabel"] or r["title"] or r["blabel"]
@@ -122,10 +188,32 @@ def local_items(host):
                 ref.append(r["bid"])
             if ws.get("cwd"):
                 ref.append(short(ws["cwd"]))
-            sub = [x for x in (r["title"] if r["title"] != tab else "", r["app"] or "shell", r["state"] or "",
-                               short(ws.get("cwd", ""))) if x]
+            app = r["app"] or ("live view" if r["how"] == "view" else "copilot" if r["cid"] else "shell")
+            sub = [x for x in (r["title"] if r["title"] != tab else "", ws.get("name", "") if not r["title"] else "",
+                               app, r["how"] if r["how"] != "view" else "", r["state"] or "", short(ws.get("cwd", ""))) if x]
             items.append(dict(id="[" + " | ".join(ref) + "]", title=name, subtitle=" · ".join(sub),
                               icon="terminal", detail=host))
+    # live Copilot sessions with no Rex tab of their own (detached tmux, in-process orchestrators, plain terminals)
+    pane_of = {p: n for n, ps in panes.items() for p in ps}
+    for cid, pid in sorted(live.items()):
+        if cid in shown:
+            continue
+        ws = workspace(cid)
+        where, p = "", pid
+        for _ in range(4):
+            if p in pane_of:
+                where = "tmux " + pane_of[p]
+                break
+            p = procs.get(p, (1, ""))[0]
+            if p <= 1:
+                break
+        if not where and ws.get("created_by_session_id"):
+            where = "inside " + ws["created_by_session_id"][:8]
+        name = (ws.get("name") or ws.get("summary") or cid[:8]) + (" (" + where + ")" if where else " (no tab)")
+        ref = [tag + " " + name, "copilot " + cid] + ([short(ws["cwd"])] if ws.get("cwd") else [])
+        sub = [x for x in ("copilot", where or "no Rex tab", short(ws.get("cwd", ""))) if x]
+        items.append(dict(id="[" + " | ".join(ref) + "]", title=name, subtitle=" · ".join(sub),
+                          icon="terminal", detail=host))
     return items
 
 
