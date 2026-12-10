@@ -204,19 +204,19 @@
         "nixpkgs": [
           "nixpkgs"
         ],
-        "plugins-nord": "plugins-nord"
+        "plugins-nord": "plugins-nord",
+        "plugins-snacks": "plugins-snacks"
       },
       "locked": {
-        "lastModified": 1796816330,
-        "narHash": "sha256-yKhIBznT4KdcUv1OzU5zagiaeglI6/w8NpHZXbE7WH8=",
+        "lastModified": 1796902121,
+        "narHash": "sha256-E3NPshm8zgp1bmg0qhV75XUwPVDciwaZulXgBv4DzVI=",
         "owner": "antotocar34",
         "repo": "nvim-nix",
-        "rev": "b7e6d401ac02bd9f304c4ad56a36574c7258358e",
+        "rev": "d3fb42f7e05833ac851f00c1d4e9a0b3c0c257c3",
         "type": "github"
       },
       "original": {
         "owner": "antotocar34",
-        "ref": "nixCats",
         "repo": "nvim-nix",
         "type": "github"
       }
@@ -369,6 +369,22 @@
       "original": {
         "owner": "antotocar34",
         "repo": "nord.nvim",
+        "type": "github"
+      }
+    },
+    "plugins-snacks": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1761778900,
+        "narHash": "sha256-r1MgEaRW4YF2GQUeqx+uMlfTL5+CQAQiBMJXq82AEXk=",
+        "owner": "folke",
+        "repo": "snacks.nvim",
+        "rev": "ba529d4f5d409639e082aff916c9b8e71b480531",
+        "type": "github"
+      },
+      "original": {
+        "owner": "folke",
+        "repo": "snacks.nvim",
         "type": "github"
       }
     },

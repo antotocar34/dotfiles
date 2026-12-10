@@ -34,7 +34,8 @@
     };
 
     my-neovim = {
-      url = "github:antotocar34/nvim-nix/nixCats";
+      # nixCats neovim (dev in ~/non-work/nvim-nix; portable copy ~/.test/nvim-nix pushed to master)
+      url = "github:antotocar34/nvim-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
