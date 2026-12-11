@@ -341,6 +341,24 @@ lib.recursiveUpdate configuration {
         # Runner: rex-job-runner.sh. Rules: copilot-instructions.md "Heavy compute".
         (pkgs.writeShellScriptBin "rex-job" ''
           set -euo pipefail
+          # --wait PROJECT JOB: block until the job's log has JOB_DONE, then print its tail.
+          # Polls with short ssh calls, so laptop sleep / Wi-Fi drops (ssh rc=255) just retry on
+          # the next tick instead of killing the waiter. Exits 3 if the job vanished without JOB_DONE.
+          if [ "''${1:-}" = "--wait" ]; then
+            [ $# -eq 3 ] || { echo "usage: rex-job --wait PROJECT JOB" >&2; exit 2; }
+            q=$(printf '%q %q' "$2" "$3") gone=0
+            while :; do
+              out=$(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+                worker-bee "rex-job --poll $q" 2>/dev/null) || { sleep 30; continue; }
+              case "$out" in
+                DONE*) printf '%s\n' "''${out#DONE}" | sed '/./,$!d'; exit 0 ;;
+                RUNNING*) gone=0 ;;
+                GONE*) gone=$((gone + 1))
+                  [ "$gone" -ge 2 ] && { echo "rex-job: $2/$3 is not queued or running and its log has no JOB_DONE (check rex-job --status)" >&2; exit 3; } ;;
+              esac
+              sleep 30
+            done
+          fi
           from="laptop"
           if [ -n "''${REX_BLOCK:-}" ]; then
             sid=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | ${lib.getExe pkgs.jq} -r '.session_id // empty' || true)

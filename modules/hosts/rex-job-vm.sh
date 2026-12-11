@@ -11,10 +11,28 @@ usage() {
   echo "  --context: what this job is and why (who asked, what it produces, rough runtime); printed at the top of the log" >&2
   echo "  queues while the VM's 26G/30cpu budget is booked; check with: rex-job --status" >&2
   echo "  cancel (releases the booking, kills all its workers): rex-job --cancel LABEL" >&2
+  echo "  wait for it (prints the log tail; safe to run as an agent's async waiter): rex-job --wait PROJECT JOB" >&2
   exit 2
 }
 from=""
 if [ "${1:-}" = "--from" ]; then from=$2; shift 2; fi   # set by the laptop wrapper
+# --poll PROJECT JOB: one check. Prints DONE + log tail, RUNNING (queued or running) or GONE
+# (no runner and no JOB_DONE: never started, or died). The laptop's --wait loops over this.
+if [ "${1:-}" = "--poll" ] || [ "${1:-}" = "--wait" ]; then
+  mode=$1 proj=${2:?usage: rex-job $1 PROJECT JOB} job=${3:?usage: rex-job $1 PROJECT JOB}
+  proj=${proj%/} proj=${proj#\~/} proj=${proj#"$HOME"/}
+  label="$(basename "$proj")-$job" log="$HOME/$proj/logs/$job.log" gone=0
+  while :; do
+    if grep -q '^JOB_DONE' "$log" 2>/dev/null; then echo DONE; tail -n 5 "$log"; exit 0
+    elif pgrep -f -- "/\.rex-job/runner\.sh $label " >/dev/null; then state=RUNNING gone=0
+    else state=GONE gone=$((gone + 1))
+    fi
+    [ "$mode" = --poll ] && { echo "$state"; exit 0; }
+    # GONE twice in a row (runner gone, no JOB_DONE written): stop instead of waiting forever.
+    [ "$gone" -ge 2 ] && { echo "rex-job: $label is not queued or running and $log has no JOB_DONE" >&2; tail -n 5 "$log" 2>/dev/null; exit 3; }
+    sleep 30
+  done
+fi
 if [ "${1:-}" = "--status" ]; then
   echo "MEM_G CPUS PID STARTED STATE LOG"
   for f in ~/.rex-job/running/*; do
