@@ -51,7 +51,7 @@ in
       meta = removeAttrs old.meta [ "license" ];
     });
 
-  # copilot and tmux are taken from PATH so the user's installed versions are used.
+  # copilot, rex and tmux are taken from PATH so the user's installed versions are used.
   copilot-sessions = pkgs.writeShellApplication {
     name = "copilot-sessions";
     runtimeInputs = with pkgs; [ coreutils gnused gawk python3 ];

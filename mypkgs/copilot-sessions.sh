@@ -1,8 +1,8 @@
 # Save the currently open Copilot CLI sessions and reopen them later (e.g. after a reboot).
 #   copilot-sessions save      # record open sessions and their running subagents
 #   copilot-sessions list      # show what's saved
-#   copilot-sessions restore   # reopen each saved session (and each interrupted subagent) as a window
-#                              # of a tmux session named "copilot"
+#   copilot-sessions restore   # reopen each saved session (and each interrupted subagent) as a tab
+#                              # of a Rex session named "copilot" (tmux if rex isn't installed)
 #
 # Subagents die with the copilot process and can't be resumed natively. On restore, each subagent
 # that was running at save time is rebuilt from the parent's events.jsonl into a standalone session
@@ -89,6 +89,22 @@ launch_tmux() {
   fi
 }
 
+launch_rex() {
+  local sh="${SHELL:-/bin/zsh}" name="copilot" i=1 n sid labels
+  labels=$(rex ls --json | python3 -c 'import json,sys; print("\n".join(s.get("label") or "" for s in json.load(sys.stdin)["sessions"]))')
+  while grep -qxF "$name" <<<"$labels"; do i=$((i + 1)); name="copilot-$i"; done
+  for n in "${!TITLES[@]}"; do
+    if [ "$n" -eq 0 ]; then
+      sid=$(rex new "$name" -c "${CWDS[n]}" --window "${TITLES[n]}" --json --shell=none -- \
+        "$sh" -lic "${CMDS[n]}; exec $sh -l" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
+    else
+      rex window new -s "$sid" "${TITLES[n]}" -c "${CWDS[n]}" --focus=false --json --shell=none -- \
+        "$sh" -lic "${CMDS[n]}; exec $sh -l" >/dev/null
+    fi
+  done
+  echo "Restored ${#TITLES[@]} tab(s) in Rex session '$name'."
+}
+
 restore() {
   [ -s "$SAVE_FILE" ] || { echo "No saved sessions in $SAVE_FILE"; exit 1; }
   local dry="${1:-}" n id cwd name aids export_dir path aname new_id report parent_prompt n_subs=0
@@ -120,7 +136,7 @@ restore() {
       rm -rf "$export_dir"
     fi
     if [ -n "$parent_prompt" ]; then
-      add_tab "${name:-${id:0:8}}" "$cwd" "copilot --resume $id -i \"The CLI restarted. Your background subagents were killed but have been resumed as separate sessions in other tmux windows; do NOT relaunch them. Each will write its final report to: ${parent_prompt}Wait for those files before using their results.\""
+      add_tab "${name:-${id:0:8}}" "$cwd" "copilot --resume $id -i \"The CLI restarted. Your background subagents were killed but have been resumed as separate sessions in other tabs; do NOT relaunch them. Each will write its final report to: ${parent_prompt}Wait for those files before using their results.\""
     else
       add_tab "${name:-${id:0:8}}" "$cwd" "copilot --resume $id"
     fi
@@ -136,7 +152,7 @@ restore() {
   mv "$SAVE_FILE" "$SAVE_FILE.restored-$stamp"
   [ ! -f "$SUBAGENT_FILE" ] || mv "$SUBAGENT_FILE" "$SUBAGENT_FILE.restored-$stamp"
   if [ "${#TITLES[@]}" -eq 0 ]; then echo "Nothing to restore: every saved session is already open."; return; fi
-  launch_tmux
+  if command -v rex >/dev/null; then launch_rex; else launch_tmux; fi
 }
 
 case "${1:-}" in
