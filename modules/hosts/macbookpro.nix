@@ -130,6 +130,14 @@ lib.recursiveUpdate configuration {
         rex split -b "$anchor" --split=right --ratio 40 --label board-master --focus=false -- \
           ${rexJobqViewBin}/bin/rex-jobq-view --local ${rexBoardCmd} ${rexBoardOpen} >/dev/null
       '';
+      # ⌃⌘G: live BigQuery slot use of king-antoine-carnec-dev (running now, 48 h, 30 days, top tables).
+      rexBqslotsCmd = pkgs.writeShellScript "rex-bqslots-pane" ''
+        export BQSLOTS_BQ=${pkgs.google-cloud-sdk}/bin/bq
+        exec ${pkgs.python3}/bin/python3 ${./rex-bqslots.py}
+      '';
+      rexBqslots = mkRexToggle "rex-bqslots" "bqslots" ''
+        rex split -b "$anchor" --split=right --ratio 40 --label bqslots-bigquery --focus=false -- ${rexBqslotsCmd} >/dev/null
+      '';
       # ⌃⌘S: pick a swarm run (laptop or worker-bee) and switch to its Rex dashboard session.
       rexSwarm = pkgs.writeShellScript "rex-swarm" ''
         export PATH="${builtins.dirOf rexBin}:${host.homedir}/.local/bin:${host.homedir}/.nix-profile/bin:/usr/bin:/bin:$PATH"
@@ -259,6 +267,21 @@ lib.recursiveUpdate configuration {
           }
           rex.bind("ctrl+cmd+b", "board_toggle")
 
+          -- BigQuery slot-use pane, see rex-bqslots.
+          rex.action{
+            name = "bqslots_toggle",
+            title = "BigQuery Slot Use: Show / Stow",
+            description = "Toggle a live view of BigQuery slot-hours for king-antoine-carnec-dev right of the focused pane.",
+            category = "Sysmon",
+            keywords = "bigquery bq slots compute usage cost gcp jobs",
+            run = function(ctx)
+              if ctx.block_id == nil then error("bqslots: focus a pane first", 0) end
+              local _, err = rex.exec.start({ "${lib.getExe rexBqslots}", ctx.block_id, ctx.session_id }, { detach = true })
+              if err ~= nil then error("bqslots: " .. tostring(err), 0) end
+            end,
+          }
+          rex.bind("ctrl+cmd+g", "bqslots_toggle")
+
           -- Refer to a Rex session in a prompt, see rex-session-ref.
           rex.action{
             name = "session_ref",
@@ -322,6 +345,7 @@ lib.recursiveUpdate configuration {
         rexSysmon
         rexJobq
         rexBoard
+        rexBqslots
         rexSessionRef
         wbEnsureUp
         wbAwake
