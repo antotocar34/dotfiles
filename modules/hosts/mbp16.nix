@@ -82,6 +82,23 @@ lib.recursiveUpdate configuration {
           for _ in $(seq 30); do /usr/sbin/ipconfig getifaddr en0 >/dev/null && break; sleep 1; done
           /usr/sbin/ipconfig getifaddr en0
         '')
+        # `enable-touchid-sudo`: Touch ID for sudo via /etc/pam.d/sudo_local, which survives
+        # macOS updates. pam_reattach makes it work inside tmux/Rex; it is `optional`, so a
+        # garbage-collected store path only loses that, not sudo. Run once (asks for the
+        # password); `--undo` removes it. Only prompts locally; over ssh sudo still uses the password.
+        (pkgs.writeShellScriptBin "enable-touchid-sudo" ''
+          set -euo pipefail
+          if [ "''${1:-}" = --undo ]; then
+            exec sudo rm -f /etc/pam.d/sudo_local
+          fi
+          printf '%s\n' \
+            '# Written by enable-touchid-sudo (dotfiles modules/hosts/mbp16.nix)' \
+            'auth       optional       ${pkgs.pam-reattach}/lib/pam/pam_reattach.so ignore_ssh' \
+            'auth       sufficient     pam_tid.so' \
+            | sudo tee /etc/pam.d/sudo_local >/dev/null
+          sudo chmod 444 /etc/pam.d/sudo_local
+          cat /etc/pam.d/sudo_local
+        '')
       ];
     };
 }
