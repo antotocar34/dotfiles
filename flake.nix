@@ -11,6 +11,11 @@
 
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
+    # nixos-unstable dropped x86_64-darwin (Intel Macs) after 26.05, the last release that
+    # builds it (security support until ~2026-12-31). Intel hosts (mbp16) use this instead;
+    # see hosts/_mkHomeConfiguration.nix.
+    nixpkgs-x86_64-darwin.url = "github:nixos/nixpkgs/nixpkgs-26.05-darwin";
+
     direnv-instant = {
       url = "github:Mic92/direnv-instant";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -81,7 +86,7 @@
         # "aarch64-linux"
         "x86_64-linux"
         "aarch64-darwin"
-        # "x86_64-darwin"
+        "x86_64-darwin"
       ];
 
       imports = [
@@ -91,9 +96,18 @@
       perSystem =
         { system, ... }:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
+          pkgs =
+            if system == "x86_64-darwin" then
+              import inputs.nixpkgs-x86_64-darwin {
+                inherit system;
+                config.allowDeprecatedx86_64Darwin = true;
+              }
+            else
+              nixpkgs.legacyPackages.${system};
         in
         {
+          # flake-parts' default pkgs is nixpkgs.legacyPackages.${system}, which throws on x86_64-darwin.
+          _module.args.pkgs = pkgs;
           devShells.default = pkgs.callPackage ./shell.nix { };
         };
     };

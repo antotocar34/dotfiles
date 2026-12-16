@@ -40,8 +40,14 @@ build:
     NIXPKGS_ALLOW_UNFREE=1 home-manager build -b old_version --flake .#$HOSTNAME
 
 install_nix:
-    sudo echo "trusted-users = root $(whoami)" >> /etc/nix/nix.conf
-    sh <(curl -L https://nixos.org/nix/install) --daemon
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The latest installer has no Intel Mac build (dropped in Nix 2.36); 2.35.3 is the last one.
+    url=https://nixos.org/nix/install
+    [ "$(uname -sm)" = "Darwin x86_64" ] && url=https://releases.nixos.org/nix/nix-2.35.3/install
+    conf=$(mktemp)
+    printf 'trusted-users = root %s\nexperimental-features = nix-command flakes\n' "$(whoami)" > "$conf"
+    sh <(curl -L "$url") --daemon --nix-extra-conf-file "$conf"
 
 update_input:
     #!/usr/bin/env bash

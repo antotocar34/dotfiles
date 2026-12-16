@@ -8,6 +8,6 @@ sums=$(curl -fsSL "https://github.com/github/copilot-cli/releases/download/v$v/S
 sri() { local hex; hex=$(awk -v f="github-copilot-$v-$1.tgz" '$2==f{print $1}' <<<"$sums")
         [ -n "$hex" ] || { echo "no checksum for $1" >&2; exit 1; }
         echo "sha256-$(xxd -r -p <<<"$hex" | base64)"; }
-jq -n --arg v "$v" --arg da "$(sri darwin-arm64)" --arg lx "$(sri linux-x64)" --arg la "$(sri linux-arm64)" \
-  '{version:$v, hashes:{"aarch64-darwin":$da, "x86_64-linux":$lx, "aarch64-linux":$la}}' > copilot-cli.json
+jq -n --arg v "$v" --arg da "$(sri darwin-arm64)" --arg dx "$(sri darwin-x64)" --arg lx "$(sri linux-x64)" --arg la "$(sri linux-arm64)" \
+  '{version:$v, hashes:{"aarch64-darwin":$da, "x86_64-darwin":$dx, "x86_64-linux":$lx, "aarch64-linux":$la}}' > copilot-cli.json
 echo "copilot-cli pinned to $v"

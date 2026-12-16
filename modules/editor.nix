@@ -1,7 +1,8 @@
-{ inputs, ... }:
+{ ... }:
 {
   flake.modules.homeManager.cli =
     {
+      inputs,
       pkgs,
       system,
       lib,

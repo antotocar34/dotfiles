@@ -1,7 +1,8 @@
-{ inputs, ... }:
+{ ... }:
 {
   flake.modules.homeManager.cli =
     {
+      inputs,
       host,
       pkgs,
       lib,
@@ -30,9 +31,9 @@
 
       home.packages = [
         pkgs.nix-output-monitor
-        # Fast Rust Nix evaluator; `just switch` uses it to build the generation
-        inputs.iets.packages.${system}.default
-      ];
+      ]
+      # Fast Rust Nix evaluator; `just switch` uses it to build the generation
+      ++ lib.optional (inputs.iets.packages.${system} ? default) inputs.iets.packages.${system}.default;
 
       nix = lib.mkIf (!host.isNixos) {
         package = pkgs.nix;
