@@ -3,69 +3,71 @@
   # in port order, and the Touch Bar Display (1-6, hid-appletb-kbd) probes ~300 ms
   # before the Touch Bar Backlight (1-7, hid-appletb-bl) registers appletb_backlight.
   # The keyboard driver then logs "Failed to get backlight device", runs without
-  # brightness/auto-dim control, and the bar stays dark. At cold boot the backlight
-  # driver binds first and this doesn't happen.
-  # The same post-resume probe also logs "bce-vhci: [00] URB failed", and the next
-  # suspend showed "usb_submit_urb(ctrl) failed" then ~10 s to "usbhid 1-6:1.0:
-  # suspend error -5". Hypothesis (unconfirmed): a stuck control URB from that probe
-  # stalls usbhid's suspend, and a fresh bind clears it.
-  # Fix: once the backlight exists after a resume, unbind and rebind the display's
-  # usbhid interface so hid-appletb-kbd probes again and finds the backlight.
+  # brightness/auto-dim control, and the bar stays dark. The next suspend also showed
+  # "usb_submit_urb(ctrl) failed" then ~10 s to "usbhid 1-6:1.0: suspend error -5"
+  # (cause unconfirmed). A USB unbind/bind of 1-6:1.0 after resume failed with -110
+  # and left the bar driverless, so don't touch the USB layer.
+  # Prevention: never let hid-appletb-kbd auto-load by alias (blacklist). Load it by
+  # name only once appletb_backlight exists (boot and every resume), and unload it
+  # before each sleep. While it is unloaded hid-generic holds the display, and
+  # loading the module re-probes it at the HID level (hid-core reprobe of
+  # hid-generic devices), with the backlight already registered.
   flake.modules.nixos.resume-touchbar = { pkgs, ... }:
     let
-      rebind = pkgs.writeShellScript "touchbar-rebind" ''
+      kmod = "${pkgs.kmod}/bin";
+      load = pkgs.writeShellScript "touchbar-kbd-load" ''
         set -u
-        PATH=${pkgs.coreutils}/bin:${pkgs.systemd}/bin
-        # Cold boot binds in the right order; only re-probe after a resume.
-        if [ "$(cat /sys/power/suspend_stats/success 2>/dev/null || echo 0)" = 0 ]; then
-          echo "no resume yet this boot; nothing to do"
-          exit 0
+        if ! ${kmod}/modprobe hid_appletb_kbd; then
+          echo "modprobe hid_appletb_kbd failed" >&2
+          exit 1
         fi
-        # Let the T2 finish enumerating its remaining ports (1-8) first.
-        udevadm settle --timeout=10 || echo "udevadm settle timed out; continuing"
-        drv=/sys/bus/usb/drivers/usbhid
-        name=""
-        for intf in "$drv"/*:*; do
-          [ -e "$intf" ] || continue
-          dev=$(readlink -f "$intf/..")
-          [ "$(cat "$dev/idVendor" 2>/dev/null)" = 05ac ] || continue
-          [ "$(cat "$dev/idProduct" 2>/dev/null)" = 8302 ] || continue
-          name=$(basename "$intf")
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          for d in /sys/bus/hid/drivers/hid-appletb-kbd/0003:05AC:8302.*; do
+            if [ -e "$d" ]; then
+              echo "hid-appletb-kbd bound to ''${d##*/}"
+              exit 0
+            fi
+          done
+          ${pkgs.coreutils}/bin/sleep 0.5
         done
-        if [ -z "$name" ]; then
-          echo "Touch Bar Display (05ac:8302) not bound to usbhid" >&2
+        echo "hid_appletb_kbd loaded but no Touch Bar Display bound to it" >&2
+        exit 1
+      '';
+      unload = pkgs.writeShellScript "touchbar-kbd-unload" ''
+        set -u
+        [ -d /sys/module/hid_appletb_kbd ] || exit 0
+        if ! ${kmod}/modprobe -r hid_appletb_kbd; then
+          echo "modprobe -r hid_appletb_kbd failed; suspending with it loaded" >&2
           exit 1
         fi
-        echo "re-probing Touch Bar Display interface $name"
-        if ! echo "$name" > "$drv/unbind"; then
-          echo "unbind of $name failed" >&2
-          exit 1
-        fi
-        if ! echo "$name" > "$drv/bind"; then
-          echo "bind of $name failed; Touch Bar has no driver" >&2
-          exit 1
-        fi
-        if ! ls -d /sys/bus/hid/drivers/hid-appletb-kbd/0003:05AC:8302.* >/dev/null 2>&1; then
-          echo "$name rebound but hid-appletb-kbd did not attach" >&2
-          exit 1
-        fi
-        bl=/sys/class/backlight/appletb_backlight/brightness
-        if [ -r "$bl" ]; then
-          echo "appletb_backlight brightness now $(cat "$bl")"
-        fi
+        echo "hid_appletb_kbd unloaded before sleep"
       '';
     in
     {
+      boot.blacklistedKernelModules = [ "hid_appletb_kbd" ];
+
       services.udev.extraRules = ''
-        ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="appletb_backlight", TAG+="systemd", ENV{SYSTEMD_WANTS}+="touchbar-rebind.service"
+        ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="appletb_backlight", TAG+="systemd", ENV{SYSTEMD_WANTS}+="touchbar-kbd-load.service"
       '';
 
-      systemd.services.touchbar-rebind = {
-        description = "Re-probe the Touch Bar after resume so it finds its backlight";
+      systemd.services.touchbar-kbd-load = {
+        description = "Load the Touch Bar keyboard driver once its backlight exists";
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = rebind;
-          TimeoutStartSec = 60;
+          ExecStart = load;
+          TimeoutStartSec = 30;
+        };
+      };
+
+      systemd.services.touchbar-kbd-unload = {
+        description = "Unload the Touch Bar keyboard driver before sleep";
+        wantedBy = [ "sleep.target" ];
+        before = [ "sleep.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = unload;
+          TimeoutStartSec = 20;
         };
       };
     };

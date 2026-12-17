@@ -17,8 +17,8 @@
         # Give Wi-Fi time to reconnect without delaying the desktop.
         ${pkgs.coreutils}/bin/sleep 30
         ${pkgs.systemd}/bin/journalctl -b --no-pager -o short-iso-precise -n 80 \
-          --grep='(?i)power key pressed|system returned|networkmanager state|device \(wl[^)]*\): state change|CTRL-EVENT-CONNECTED|resume-cpu|re-probing Touch Bar|appletb_backlight' \
-          _SYSTEMD_UNIT=systemd-logind.service + _SYSTEMD_UNIT=NetworkManager.service + _SYSTEMD_UNIT=wpa_supplicant.service + _SYSTEMD_UNIT=systemd-suspend.service + _SYSTEMD_UNIT=touchbar-rebind.service
+          --grep='(?i)power key pressed|system returned|networkmanager state|device \(wl[^)]*\): state change|CTRL-EVENT-CONNECTED|resume-cpu|appletb' \
+          _SYSTEMD_UNIT=systemd-logind.service + _SYSTEMD_UNIT=NetworkManager.service + _SYSTEMD_UNIT=wpa_supplicant.service + _SYSTEMD_UNIT=systemd-suspend.service + _SYSTEMD_UNIT=touchbar-kbd-load.service + _SYSTEMD_UNIT=touchbar-kbd-unload.service
       '';
     };
   };
