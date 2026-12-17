@@ -36,6 +36,12 @@
           home.homeDirectory = home;
           home.stateVersion = "21.03";
 
+          # stateVersion < 25.11 defaults to linkApps (nix-store symlinks), which Spotlight ignores.
+          targets.darwin = l.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+            linkApps.enable = false;
+            copyApps.enable = true;
+          };
+
           home.sessionVariables = {
             LOCALE_ARCHIVE = "${home}/.nix-profile/lib/locale/locale-archive";
             NIXPKGS_ALLOW_UNFREE = 1;
