@@ -2,17 +2,13 @@
   # Deep wake spent ~19.9 s between the EC's resume_noirq ("ACPI: EC: interrupt
   # unblocked") and its .resume ("EC: event unblocked"): the PCI noirq resume
   # phase. pm_print_times (2026-12-17) put it in the two Titan Ridge Thunderbolt
-  # chains: upstream ports 06:00.0 / 7c:00.0 (PEG1/PEG2.UPSB, ~6.4 s each, most
-  # likely Apple's _PS0) then NHIs 08:00.0 / 7e:00.0 (~3 s each), plus the Wi-Fi
-  # root port 00:1c.0 (RP01, 1 s). pm_async=off (needed for the T2's apple-bce
-  # stack) ran these one after another.
+  # chains: upstream ports 06:00.0 / 7c:00.0 (PEG1/PEG2.UPSB, ~6.4 s each) then
+  # NHIs 08:00.0 / 7e:00.0 (~3 s each), plus the Wi-Fi root port 00:1c.0 (1 s).
   #
-  # Fix: around each sleep, let only those independent subtrees run async and
-  # keep every other device sync, so the T2/NVMe/GPU ordering is unchanged but
-  # the two chains can overlap each other and the rest. Devices
-  # in the subtrees still wait for their parents, so each chain keeps its order.
-  # Revert: drop this module;
-  # nothing persists across boots.
+  # Parallel resume on both boot-core threads cut this to 15.1 s. Keeping only
+  # the two internal NHIs out of D3cold then cut it to 5.0 s by avoiding the
+  # upstream bridge stalls (https://github.com/open-acpica/acpica/pull/1236).
+  # Sleep power impact is unknown; remove the PCI rule and reboot to revert.
   #
   # pm_print_times/pm_debug_messages stay on to measure it; `resume-acpi-report`
   # summarises the last wake.
@@ -100,7 +96,6 @@
             print(f"  {us / 1e3:10.1f} ms {tag} ends {t:12.6f} {name} {dev}{err}")
       '';
 
-      # sysfs paths of the subtrees allowed to suspend/resume asynchronously.
       asyncRoots = [
         "/sys/devices/pci0000:00/0000:00:01.1" # Thunderbolt PEG1
         "/sys/devices/pci0000:00/0000:00:01.2" # Thunderbolt PEG2
@@ -144,9 +139,8 @@
         };
       };
 
-      # Devices that appear later (the T2 re-creates its USB devices at every
-      # wake) default to async; keep them sync like the pre-sleep sweep does.
       services.udev.extraRules = ''
+        ACTION=="add", SUBSYSTEM=="pci", KERNEL=="0000:08:00.0|0000:7e:00.0", ATTR{vendor}=="0x8086", ATTR{device}=="0x15eb", ATTR{d3cold_allowed}="0"
         ACTION=="add", TEST=="power/async", DEVPATH!="/devices/pci0000:00/0000:00:01.1|/devices/pci0000:00/0000:00:01.1/*|/devices/pci0000:00/0000:00:01.2|/devices/pci0000:00/0000:00:01.2/*|/devices/pci0000:00/0000:00:1c.0|/devices/pci0000:00/0000:00:1c.0/*", ATTR{power/async}="disabled"
       '';
 
