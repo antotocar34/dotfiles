@@ -35,8 +35,10 @@
         case "$1" in
           offline)
             online
+            # CPU8 shares the boot core's cache settings on this Mac. Keep both
+            # threads available for the independent Thunderbolt resume jobs.
             for f in /sys/devices/system/cpu/cpu[0-9]*/online; do
-              [ "$f" = /sys/devices/system/cpu/cpu0/online ] && continue
+              case "$f" in */cpu0/online|*/cpu8/online) continue ;; esac
               [ "$(< "$f")" = 1 ] || continue
               echo 0 > "$f" && echo "$f" >> "$state"
             done
