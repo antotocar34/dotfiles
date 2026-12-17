@@ -1,11 +1,21 @@
 {
-  # Deep wake spends ~19.6 s between the EC's resume_noirq ("ACPI: EC: interrupt
-  # unblocked") and its .resume ("ACPI: EC: event unblocked"). That window is the
-  # rest of the noirq phase, the whole early phase, and the .resume callbacks of
-  # devices registered before the EC (pm_async=off, so one device at a time).
-  # The stock log names none of them, so record per-device callback times
-  # (pm_print_times) and per-phase totals (pm_debug_messages), and summarise the
-  # last wake with `resume-acpi-report`.
+  # Deep wake spent ~19.9 s between the EC's resume_noirq ("ACPI: EC: interrupt
+  # unblocked") and its .resume ("EC: event unblocked"): the PCI noirq resume
+  # phase. pm_print_times (2026-12-17) put it in the two Titan Ridge Thunderbolt
+  # chains: upstream ports 06:00.0 / 7c:00.0 (PEG1/PEG2.UPSB, ~6.4 s each, most
+  # likely Apple's _PS0) then NHIs 08:00.0 / 7e:00.0 (~3 s each), plus the Wi-Fi
+  # root port 00:1c.0 (RP01, 1 s). pm_async=off (needed for the T2's apple-bce
+  # stack) ran these one after another.
+  #
+  # Fix: around each sleep, let only those independent subtrees run async and
+  # keep every other device sync, so the T2/NVMe/GPU ordering is unchanged but
+  # the two chains can overlap each other and the rest. Devices
+  # in the subtrees still wait for their parents, so each chain keeps its order.
+  # Revert: drop this module;
+  # nothing persists across boots.
+  #
+  # pm_print_times/pm_debug_messages stay on to measure it; `resume-acpi-report`
+  # summarises the last wake.
   flake.modules.nixos.resume-acpi = { pkgs, ... }:
     let
       report = pkgs.writers.writePython3Bin "resume-acpi-report" { flakeIgnore = [ "E501" ]; } ''
@@ -89,8 +99,57 @@
             err = "" if rc == "0" else " rc=" + rc
             print(f"  {us / 1e3:10.1f} ms {tag} ends {t:12.6f} {name} {dev}{err}")
       '';
+
+      # sysfs paths of the subtrees allowed to suspend/resume asynchronously.
+      asyncRoots = [
+        "/sys/devices/pci0000:00/0000:00:01.1" # Thunderbolt PEG1
+        "/sys/devices/pci0000:00/0000:00:01.2" # Thunderbolt PEG2
+        "/sys/devices/pci0000:00/0000:00:1c.0" # RP01: brcmfmac Wi-Fi
+      ];
+
+      prepare = pkgs.writeShellScript "prepare-resume-acpi" ''
+        set -eo pipefail
+        PATH=${pkgs.coreutils}/bin:${pkgs.findutils}/bin
+        find /sys/devices -path '*/power/async' -type f -print0 | while IFS= read -r -d "" f; do
+          for r in ${toString asyncRoots}; do
+            case "$f" in "$r"/power/async|"$r"/*/power/async) continue 2 ;; esac
+          done
+          [ -e "$f" ] || continue
+          read -r cur < "$f"
+          [ "$cur" = disabled ] || echo disabled > "$f"
+        done
+        cat /sys/power/pm_async > /run/resume-acpi.pm_async
+        echo 1 > /sys/power/pm_async
+      '';
+      restore = pkgs.writeShellScript "restore-resume-acpi" ''
+        [ -f /run/resume-acpi.pm_async ] || exit 0
+        ${pkgs.coreutils}/bin/cat /run/resume-acpi.pm_async > /sys/power/pm_async &&
+          ${pkgs.coreutils}/bin/rm -f /run/resume-acpi.pm_async
+      '';
     in
     {
+      # Like CPU offlining, the sysfs sweep must finish before PipeWire freezes.
+      systemd.services.resume-acpi-prepare = {
+        wantedBy = [ "suspend.target" ];
+        before = [ "sleep.target" "resume-cpu-offline.service" ];
+        unitConfig = {
+          DefaultDependencies = false;
+          StopWhenUnneeded = true;
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = prepare;
+          ExecStopPost = restore;
+        };
+      };
+
+      # Devices that appear later (the T2 re-creates its USB devices at every
+      # wake) default to async; keep them sync like the pre-sleep sweep does.
+      services.udev.extraRules = ''
+        ACTION=="add", TEST=="power/async", DEVPATH!="/devices/pci0000:00/0000:00:01.1|/devices/pci0000:00/0000:00:01.1/*|/devices/pci0000:00/0000:00:01.2|/devices/pci0000:00/0000:00:01.2/*|/devices/pci0000:00/0000:00:1c.0|/devices/pci0000:00/0000:00:1c.0/*", ATTR{power/async}="disabled"
+      '';
+
       # 256 KiB isn't enough for one timed suspend/resume (journald is frozen
       # across it). Takes effect at the next boot.
       boot.kernelParams = [ "log_buf_len=4M" ];

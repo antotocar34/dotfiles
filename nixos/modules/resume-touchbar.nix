@@ -36,8 +36,9 @@
       unload = pkgs.writeShellScript "touchbar-kbd-unload" ''
         set -u
         [ -d /sys/module/hid_appletb_kbd ] || exit 0
-        if ! ${kmod}/modprobe -r hid_appletb_kbd; then
-          echo "modprobe -r hid_appletb_kbd failed; suspending with it loaded" >&2
+        # rmmod, not modprobe -r: the latter also drops the softdep hid_appletb_bl.
+        if ! ${kmod}/rmmod hid_appletb_kbd; then
+          echo "rmmod hid_appletb_kbd failed; suspending with it loaded" >&2
           exit 1
         fi
         echo "hid_appletb_kbd unloaded before sleep"
