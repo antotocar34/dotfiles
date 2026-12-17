@@ -8,7 +8,9 @@
   # Parallel resume on both boot-core threads cut this to 15.1 s. Keeping only
   # the two internal NHIs out of D3cold then cut it to 5.0 s by avoiding the
   # upstream bridge stalls (https://github.com/open-acpica/acpica/pull/1236).
-  # Sleep power impact is unknown; remove the PCI rule and reboot to revert.
+  # With the rule in place from boot, only RP01 remained (~1 s each way).
+  # Keeping its BCM4364 endpoint out of D3cold during sleep cut both RP01
+  # callbacks below 1 ms. Sleep power impact is unknown.
   #
   # pm_print_times/pm_debug_messages stay on to measure it; `resume-acpi-report`
   # summarises the last wake.
@@ -40,6 +42,19 @@
             print("no suspend this boot")
             sys.exit(0)
         wake = rows[entries[-1]:]
+        resume = next((t for t, m in wake if "Low-level resume complete" in m), None)
+        if resume is not None:
+            print("Seconds from low-level resume (registration, not first use):")
+            for label, marker in [
+                ("kernel exit", "PM: suspend exit"),
+                ("keyboard/trackpad", "input: Apple Inc. Apple Internal Keyboard / Trackpad as"),
+                ("Touch Bar", "input: Apple Inc. Touch Bar Display as"),
+                ("T2 USB timeout", "usb 1-1: can't set config #1, error -110"),
+            ]:
+                times = [f"{t - resume:.3f}" for t, m in wake
+                         if resume <= t <= resume + 30 and m.startswith(marker)]
+                if times or label != "T2 USB timeout":
+                    print(f"  {label}: {', '.join(times) or 'not observed'}")
         # Stop at "suspend exit": APs onlined later by userspace aren't resume.
         exits = [i for i, (_, m) in enumerate(wake)
                  if m.startswith("PM: suspend exit")]
@@ -102,6 +117,7 @@
         "/sys/devices/pci0000:00/0000:00:1c.0" # RP01: brcmfmac Wi-Fi
       ];
 
+      wifi = "/sys/devices/pci0000:00/0000:00:1c.0/0000:05:00.0";
       prepare = pkgs.writeShellScript "prepare-resume-acpi" ''
         set -eo pipefail
         PATH=${pkgs.coreutils}/bin:${pkgs.findutils}/bin
@@ -115,8 +131,18 @@
         done
         cat /sys/power/pm_async > /run/resume-acpi.pm_async
         echo 1 > /sys/power/pm_async
+        # Change only the internal BCM4364, not the bridge or its driver.
+        if [[ $(< ${wifi}/vendor) == 0x14e4 && $(< ${wifi}/device) == 0x4464 &&
+              $(< ${wifi}/d3cold_allowed) == 1 ]]; then
+          echo 1 > /run/resume-acpi.wifi-d3cold
+          echo 0 > ${wifi}/d3cold_allowed
+        fi
       '';
       restore = pkgs.writeShellScript "restore-resume-acpi" ''
+        if [ -f /run/resume-acpi.wifi-d3cold ]; then
+          echo 1 > ${wifi}/d3cold_allowed &&
+            ${pkgs.coreutils}/bin/rm -f /run/resume-acpi.wifi-d3cold
+        fi
         [ -f /run/resume-acpi.pm_async ] || exit 0
         ${pkgs.coreutils}/bin/cat /run/resume-acpi.pm_async > /sys/power/pm_async &&
           ${pkgs.coreutils}/bin/rm -f /run/resume-acpi.pm_async
