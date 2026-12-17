@@ -9,6 +9,9 @@
     imports = with config.flake.modules.nixos; [
       ../hardware-configuration.nix
       t2
+      resume-touchbar
+      resume-cpu
+      resume-acpi
       dual-boot
       workstation
       gnome
