@@ -15,6 +15,43 @@
   flake.modules.nixos.resume-touchbar = { pkgs, ... }:
     let
       kmod = "${pkgs.kmod}/bin";
+      # BCE recreates its virtual USB hub on wake. Userspace thaws before
+      # system-sleep post hooks, while the hub is still scanning port 1.
+      fastInput = pkgs.writeShellScript "t2-fast-input" ''
+        root=/sys/devices/pci0000:00/0000:00:1b.0/0000:04:00.1/apple-bce/apple-bce/bce-vhci/usb1
+        port=$root/1-0:1.0/usb1-port
+        [[ -e $root/serial && $(< "$root/serial") == bce-vhci ]] || exit 0
+        exec 9< "''${port}1/quirks" || exit 0
+        changed=()
+        restore() {
+          for f in "''${changed[@]}"; do
+            if [[ -e $f && $(< "$f") == 00000003 ]]; then echo 0 > "$f"; fi
+          done
+        }
+        # A test activation can be rolled back mid-scan.
+        trap restore EXIT
+        trap 'exit 0' TERM INT
+        for ((n=0; n<250; n++)); do
+          if [[ -e ''${port}8/quirks && ! ''${port}1/quirks -ef /proc/self/fd/9 ]]; then
+            # OLD_SCHEME | FAST_ENUM: one reset, 10 ms recovery. Leave
+            # the T2 Ethernet controller (port 1) and external hubs alone.
+            for i in {2..8}; do
+              f=$port$i/quirks
+              [[ -e $f && $(< "$f") == 00000000 ]] || continue
+              changed+=("$f")
+              echo 3 > "$f"
+            done
+            # Restore the default for subsequent resets, including after a
+            # stalled probe. No need to wait for networking or the desktop.
+            for ((n=0; n<100; n++)); do
+              [[ -e $root/1-8/bConfigurationValue ]] && break
+              ${pkgs.coreutils}/bin/sleep 0.1
+            done
+            exit 0
+          fi
+          ${pkgs.coreutils}/bin/sleep 0.02
+        done
+      '';
       load = pkgs.writeShellScript "touchbar-kbd-load" ''
         set -u
         if ! ${kmod}/modprobe hid_appletb_kbd; then
@@ -47,6 +84,17 @@
     {
       boot.blacklistedKernelModules = [ "hid_appletb_kbd" ];
 
+      systemd.services.t2-fast-input = {
+        description = "Accelerate internal T2 USB enumeration on resume";
+        wantedBy = [ "suspend.target" ];
+        before = [ "sleep.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = {
+          Type = "exec";
+          ExecStart = fastInput;
+        };
+      };
+
       services.udev.extraRules = ''
         ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="appletb_backlight", TAG+="systemd", ENV{SYSTEMD_WANTS}+="touchbar-kbd-load.service"
       '';
@@ -63,6 +111,8 @@
       systemd.services.touchbar-kbd-unload = {
         description = "Unload the Touch Bar keyboard driver before sleep";
         wantedBy = [ "sleep.target" ];
+        # A second suspend can arrive while modprobe is still binding the HID.
+        after = [ "touchbar-kbd-load.service" ];
         before = [ "sleep.target" ];
         unitConfig.DefaultDependencies = false;
         serviceConfig = {
