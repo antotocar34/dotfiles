@@ -5,6 +5,17 @@
   ...
 }:
 let
+  # Apple's OpenSSH supports the macOS Secure Enclave security-key provider.
+  mbpSudoSession = pkgs: pkgs.writeShellScript "mbp-sudo-session" ''
+    set -euo pipefail
+    /usr/bin/ssh-add -q -t 60 -S /usr/lib/ssh-keychain.dylib "$HOME/.ssh/sudo_mbp16"
+    printf -v args ' %q' "$@"
+    printf 'mbp16-linux: sudo --%s\n' "$args" >&2
+    exec /usr/bin/ssh -F /dev/null -tt -A -o IdentitiesOnly=yes -o BatchMode=yes \
+      -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 \
+      -o UserKnownHostsFile=${./mbp16-linux.known_hosts} -o GlobalKnownHostsFile=/dev/null \
+      -i "$HOME/.ssh/newmac_ed25519" antoine@mbp16-linux.local "sudo -k --$args"
+  '';
   mkHomeConfiguration = import ./_mkHomeConfiguration.nix { inherit config inputs; };
   hostname = "LONLTM9KXNW77";
   configuration = mkHomeConfiguration {
@@ -340,6 +351,10 @@ lib.recursiveUpdate configuration {
         '';
 
       home.packages = [
+        (pkgs.writeShellScriptBin "mbp-sudo" ''
+          [ "$#" -gt 0 ] || { echo "usage: mbp-sudo COMMAND [ARG...]" >&2; exit 2; }
+          exec /usr/bin/ssh-agent -P /usr/lib/ssh-keychain.dylib ${mbpSudoSession pkgs} "$@"
+        '')
         (pkgs.callPackage ../../mypkgs/leaf { })
         (pkgs.callPackage ../../mypkgs/mdmath { })
         rexSysmon
