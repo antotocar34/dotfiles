@@ -356,6 +356,7 @@ lib.recursiveUpdate configuration {
           exec /usr/bin/ssh-agent -P /usr/lib/ssh-keychain.dylib ${mbpSudoSession pkgs} "$@"
         '')
         (pkgs.callPackage ../../mypkgs/leaf { })
+        (import ../../mypkgs/lkr { inherit pkgs; })
         (pkgs.callPackage ../../mypkgs/mdmath { })
         rexSysmon
         rexJobq
