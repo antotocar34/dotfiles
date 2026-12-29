@@ -55,6 +55,22 @@ impl Test {
 }
 
 #[test]
+fn incomplete_profile_fails_closed_but_explicit_keys_still_work() {
+    let t = Test::new();
+    let profile = t.path(".config/lkr/touchid");
+    fs::create_dir_all(&profile).unwrap();
+    fs::copy(t.path("key"), profile.join("identity")).unwrap();
+    fs::copy(t.path("pub"), profile.join("recipients")).unwrap();
+    fs::write(t.path("doc"), "fixture").unwrap();
+    t.run(&["lock", "doc"], false);
+    assert!(!t.path("doc.locked").exists());
+    t.run(&["lock", "doc", "-R", "pub"], true);
+    t.run(&["verify", "doc.locked"], true);
+    t.keys("other", "other.pub");
+    t.run(&["verify", "doc.locked", "-i", "other"], false);
+}
+
+#[test]
 fn verified_removal_then_restore_and_edit() {
     let t = Test::new();
     fs::create_dir_all(t.path("my docs.private/empty")).unwrap();

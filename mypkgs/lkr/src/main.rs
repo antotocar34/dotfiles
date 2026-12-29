@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Encrypt with a passphrase by default. Keeps plaintext unless --remove is given.
+    /// Use the Touch ID + recovery profile if installed, otherwise a passphrase.
     #[command(visible_alias = "l")]
     Lock {
         path: PathBuf,
@@ -34,6 +34,9 @@ enum Action {
         /// Remove plaintext only after decrypting and comparing the new archive.
         #[arg(long)]
         remove: bool,
+        /// Use only a passphrase, bypassing the Touch ID profile.
+        #[arg(long, conflicts_with_all = ["configured", "recipients"])]
+        passphrase: bool,
         /// Encrypt to an age recipients file instead of a passphrase.
         #[arg(short = 'R', long, conflicts_with = "configured")]
         recipients: Option<PathBuf>,
@@ -69,6 +72,9 @@ enum Action {
 #[derive(Args)]
 struct Source {
     path: PathBuf,
+    /// Read a passphrase-only archive, bypassing the Touch ID profile.
+    #[arg(long, conflicts_with_all = ["configured", "rbw", "identity"])]
+    passphrase: bool,
     /// age identity (may itself be passphrase encrypted).
     #[arg(short, long, conflicts_with_all = ["configured", "rbw"])]
     identity: Option<PathBuf>,
@@ -78,6 +84,48 @@ struct Source {
     /// Explicitly request the original rbw identity via a private pipe.
     #[arg(long)]
     rbw: bool,
+}
+
+fn apply_profile(cmd: &mut Action, dir: &Path) -> Result<()> {
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    let key = dir.join("identity");
+    match cmd {
+        Action::Lock {
+            recipients,
+            identity,
+            configured: false,
+            passphrase: false,
+            ..
+        } if recipients.is_none() => {
+            let list = dir.join("recipients");
+            let data = fs::read_to_string(&list)
+                .context("incomplete Touch ID profile: need both public recipients")?;
+            let keys: Vec<_> = data.lines().collect();
+            ensure!(
+                keys.len() == 2
+                    && keys[0].starts_with("age1se1")
+                    && keys[1].starts_with("age1")
+                    && keys[1].len() == 62
+                    && keys[0] != keys[1]
+                    && key.is_file(),
+                "expected Touch ID identity and two recipients (Secure Enclave and recovery)"
+            );
+            *recipients = Some(list);
+            *identity = Some(key);
+        }
+        Action::Unlock { source, .. } | Action::Verify { source, .. } | Action::Peek(source)
+            if !source.passphrase
+                && !source.configured
+                && !source.rbw
+                && source.identity.is_none() =>
+        {
+            source.identity = Some(key);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn setting<'a>(config: &'a Value, key: &str) -> Result<&'a str> {
@@ -119,7 +167,7 @@ fn destination(path: &Path, from: &str, to: &str, lock: bool) -> Result<PathBuf>
 }
 
 fn main() -> Result<()> {
-    let cmd = Cli::parse().command;
+    let mut cmd = Cli::parse().command;
     let cfg =
         PathBuf::from(env::var_os("HOME").context("missing HOME")?).join(".config/lkr/config.json");
     if matches!(cmd, Action::GenerateConfig) {
@@ -147,6 +195,7 @@ fn main() -> Result<()> {
     let locked = suffix(&config, "LOCKED_EXTENSION", "locked")?;
     let plain = suffix(&config, "UNLOCKED_EXTENSION", "private")?;
     ensure!(locked != plain, "extensions must differ");
+    apply_profile(&mut cmd, &cfg.parent().unwrap().join("touchid"))?;
     match cmd {
         Action::Lock {
             path,
@@ -155,6 +204,7 @@ fn main() -> Result<()> {
             recipients,
             configured,
             identity,
+            passphrase,
         } => {
             let output = output.map_or_else(|| destination(&path, plain, locked, true), Ok)?;
             let recipients = if configured {
@@ -167,6 +217,7 @@ fn main() -> Result<()> {
                 identity,
                 configured,
                 rbw: false,
+                passphrase,
             };
             if remove && recipients.is_some() && !configured && source.identity.is_none() {
                 bail!("--remove with --recipients requires --identity for verification");

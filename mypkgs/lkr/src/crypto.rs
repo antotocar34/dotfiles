@@ -18,7 +18,15 @@ pub fn identity<'a>(source: &'a Source, cfg: &'a Value) -> Result<Option<&'a Pat
 }
 
 fn age() -> Command {
-    Command::new(option_env!("LKR_AGE").unwrap_or("age"))
+    let mut cmd = Command::new(option_env!("LKR_AGE").unwrap_or("age"));
+    if let Some(bin) = option_env!("LKR_SE_BIN").filter(|s| !s.is_empty()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut pinned = std::ffi::OsString::from(bin);
+        pinned.push(":");
+        pinned.push(path);
+        cmd.env("PATH", pinned);
+    }
+    cmd
 }
 
 pub fn encrypt(root: &Path, recipients: Option<&Path>, output: File) -> Result<()> {

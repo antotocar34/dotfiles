@@ -202,6 +202,7 @@ pub fn lock(
             identity: source.identity.clone(),
             configured: source.configured,
             rbw: false,
+            passphrase: source.passphrase,
         };
         crypto::decrypt(&check, cfg, |input| archive::compare(input, &root))
             .context("verification failed; original retained")?;

@@ -9,6 +9,7 @@ pkgs.rustPlatform.buildRustPackage {
   cargoLock.lockFile = ./Cargo.lock;
   LKR_AGE = "${pkgs.age}/bin/age";
   LKR_RBW = "${pkgs.rbw}/bin/rbw";
+  LKR_SE_BIN = pkgs.lib.optionalString pkgs.stdenv.isDarwin "${pkgs.age-plugin-se}/bin";
   nativeCheckInputs = [ pkgs.age ];
   meta.mainProgram = "lkr";
 }
