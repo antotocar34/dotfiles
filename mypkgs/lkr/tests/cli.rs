@@ -71,6 +71,52 @@ fn incomplete_profile_fails_closed_but_explicit_keys_still_work() {
 }
 
 #[test]
+fn project_links_round_trip_without_touching_targets() {
+    let t = Test::new();
+    let root = t.path("project.private");
+    fs::create_dir_all(root.join(".venv/bin")).unwrap();
+    fs::write(root.join("AGENTS.md"), "guide").unwrap();
+    let python = t.path(&"x".repeat(120));
+    fs::write(&python, "external").unwrap();
+    let redundant = format!("a{}b", "/".repeat(120));
+    let links = [
+        ("long", Path::new(&redundant)),
+        ("CLAUDE.md", Path::new("./AGENTS.md")),
+        (".venv/bin/python", python.as_path()),
+        ("dangling", Path::new("../missing")),
+        ("cycle", Path::new(".")),
+    ];
+    for (name, target) in links {
+        symlink(target, root.join(name)).unwrap();
+    }
+    t.run(
+        &["l", "-r", "project.private", "-R", "pub", "-i", "key"],
+        true,
+    );
+    assert!(!root.exists());
+    assert_eq!(fs::read(&python).unwrap(), b"external");
+    t.run(&["u", "project.locked", "-i", "key"], true);
+    for (name, target) in links {
+        assert_eq!(
+            root.join(name).read_link().unwrap().as_os_str(),
+            target.as_os_str()
+        );
+    }
+    let verify = [
+        "verify",
+        "project.locked",
+        "-i",
+        "key",
+        "--against",
+        "project.private",
+    ];
+    t.run(&verify, true);
+    fs::remove_file(root.join("CLAUDE.md")).unwrap();
+    symlink("AGENTS.md", root.join("CLAUDE.md")).unwrap();
+    t.run(&verify, false);
+}
+
+#[test]
 fn verified_removal_then_restore_and_edit() {
     let t = Test::new();
     fs::create_dir_all(t.path("my docs.private/empty")).unwrap();

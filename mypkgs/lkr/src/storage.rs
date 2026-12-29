@@ -125,8 +125,9 @@ fn snapshot(root: &Path) -> Result<Vec<(PathBuf, Stamp)>> {
         let entry = entry?;
         let meta = entry.path().symlink_metadata()?;
         ensure!(
-            meta.dev() == dev && (meta.is_dir() || meta.is_file() && meta.nlink() == 1),
-            "refusing link, mount or special file: {:?}",
+            meta.dev() == dev
+                && (meta.is_dir() || (meta.is_file() || meta.is_symlink()) && meta.nlink() == 1),
+            "refusing hard link, mount or special file: {:?}",
             entry.path()
         );
         result.push((entry.into_path(), meta.into()));

@@ -2,10 +2,10 @@
 //! directory and must discard it on any error, including a late reader error.
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,35 @@ fn check_fork(file: &File) -> Result<()> {
     Ok(())
 }
 
+enum Node {
+    File(File),
+    Link(OsString),
+}
+
+fn read_link(parent: &File, name: &CStr) -> Result<OsString> {
+    let mut bytes = vec![0u8; 256];
+    loop {
+        // SAFETY: the descriptor and name are live, and the buffer has len writable bytes.
+        let n = unsafe {
+            libc::readlinkat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+            )
+        };
+        if n < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        if (n as usize) < bytes.len() {
+            bytes.truncate(n as usize);
+            return Ok(OsString::from_vec(bytes));
+        }
+        ensure!(bytes.len() < 65536, "symlink target too long");
+        bytes.resize(bytes.len() * 2, 0);
+    }
+}
+
 impl Source {
     fn new(root: &Path) -> Result<Self> {
         let name = PathBuf::from(root.file_name().context("missing source name")?);
@@ -74,9 +103,10 @@ impl Source {
         })
     }
 
-    fn open(&self, relative: &Path) -> Result<(File, Metadata)> {
+    fn open(&self, relative: &Path) -> Result<Node> {
         let mut file = self.parent.try_clone()?;
-        for component in self.name.iter().chain(relative.iter()) {
+        let mut parts = self.name.iter().chain(relative.iter()).peekable();
+        while let Some(component) = parts.next() {
             let name = CString::new(component.as_bytes())?;
             // Reject devices before opening them. Recheck the opened file
             // below in case the directory changed after fstatat.
@@ -95,6 +125,9 @@ impl Source {
                 }
                 st.assume_init().st_mode & libc::S_IFMT
             };
+            if mode == libc::S_IFLNK && parts.peek().is_none() && !relative.as_os_str().is_empty() {
+                return Ok(Node::Link(read_link(&file, &name)?));
+            }
             ensure!(
                 matches!(mode, libc::S_IFREG | libc::S_IFDIR),
                 "unsupported link or special file"
@@ -123,7 +156,7 @@ impl Source {
         ensure!(meta.is_dir() || meta.nlink() == 1, "hard-linked file");
         #[cfg(target_os = "macos")]
         check_fork(&file)?;
-        Ok((file, meta))
+        Ok(Node::File(file))
     }
 }
 
@@ -191,16 +224,42 @@ pub fn pack(root: &Path, out: impl Write) -> Result<()> {
     let mut tar = Builder::new(out);
     let mut pending = vec![PathBuf::new()];
     while let Some(path) = pending.pop() {
-        let (mut file, meta) = source
+        let node = source
             .open(&path)
             .with_context(|| format!("cannot archive {}", root.join(&path).display()))?;
         let mut header = Header::new_gnu();
-        header.set_mode(meta.mode() & 0o777);
-        header.set_mtime(meta.mtime().max(0) as u64);
         let mut name = source.name.clone();
         if !path.as_os_str().is_empty() {
             name.push(&path);
         }
+        let mut file = match node {
+            Node::Link(target) => {
+                header.set_entry_type(EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                header.set_mtime(0);
+                let mut bytes = target.into_vec();
+                if bytes.len() > header.as_old().linkname.len() {
+                    // append_link can normalize redundant slashes before checking length.
+                    // Emit the literal bytes in a GNU long-link record instead.
+                    bytes.push(0);
+                    let mut long = Header::new_gnu();
+                    long.set_entry_type(EntryType::GNULongLink);
+                    long.set_size(bytes.len() as u64);
+                    long.set_mode(0o644);
+                    long.set_mtime(0);
+                    tar.append_data(&mut long, "@LongLink", bytes.as_slice())?;
+                } else {
+                    header.set_link_name_literal(bytes)?;
+                }
+                tar.append_data(&mut header, name, io::empty())?;
+                continue;
+            }
+            Node::File(file) => file,
+        };
+        let meta = file.metadata()?;
+        header.set_mode(meta.mode() & 0o777);
+        header.set_mtime(meta.mtime().max(0) as u64);
         if meta.is_dir() {
             header.set_entry_type(EntryType::Directory);
             header.set_size(0);
@@ -221,6 +280,7 @@ pub fn pack(root: &Path, out: impl Write) -> Result<()> {
 
 struct Member {
     relative: PathBuf,
+    link: Option<OsString>,
     dir: bool,
     size: u64,
     executable: bool,
@@ -255,11 +315,22 @@ fn visit(
         let header = entry.header();
         let dir = match header.entry_type() {
             EntryType::Directory => true,
-            EntryType::Regular => false,
-            _ => bail!("unsupported tar entry (links and special files are forbidden)"),
+            EntryType::Regular | EntryType::Symlink => false,
+            _ => bail!("unsupported tar entry (hard links and special files are forbidden)"),
         };
-        ensure!(entry.link_name_bytes().is_none(), "unexpected link target");
         let size = entry.size();
+        let link = if header.entry_type() == EntryType::Symlink {
+            ensure!(base.is_some() && size == 0, "invalid symlink entry");
+            let target = entry.link_name_bytes().context("missing symlink target")?;
+            ensure!(
+                !target.is_empty() && !target.contains(&0),
+                "invalid symlink target"
+            );
+            Some(OsString::from_vec(target.into_owned()))
+        } else {
+            ensure!(entry.link_name_bytes().is_none(), "unexpected link target");
+            None
+        };
         ensure!(!dir || size == 0, "directory has data");
         end = entry
             .raw_file_position()
@@ -308,6 +379,7 @@ fn visit(
         );
         let member = Member {
             relative,
+            link,
             dir,
             size,
             executable: header.mode()? & 0o111 != 0,
@@ -348,13 +420,16 @@ fn set_time(file: &File, seconds: u64) -> Result<()> {
 
 pub fn restore(input: impl Read, dest: &Path) -> Result<()> {
     let mut directories = Vec::new();
+    let mut links = Vec::new();
     visit(input, |member, data| {
         let path = if member.relative.as_os_str().is_empty() {
             dest.to_path_buf()
         } else {
             dest.join(&member.relative)
         };
-        if member.dir {
+        if let Some(target) = &member.link {
+            links.push((target.clone(), path));
+        } else if member.dir {
             DirBuilder::new().mode(0o700).create(&path)?;
             directories.push((path, member.mtime));
         } else {
@@ -372,6 +447,11 @@ pub fn restore(input: impl Read, dest: &Path) -> Result<()> {
         }
         Ok(())
     })?;
+    // No archive file is ever written through a restored link. The visitor
+    // requires every parent to be a previously declared real directory.
+    for (target, path) in links {
+        std::os::unix::fs::symlink(target, path)?;
+    }
     for (path, mtime) in directories.into_iter().rev() {
         set_time(&File::open(path)?, mtime)?;
     }
@@ -385,7 +465,15 @@ pub fn compare(input: impl Read, root: &Path) -> Result<()> {
     visit(input, |member, data| {
         let path = &member.relative;
         ensure!(pending.remove(path), "archive has an unexpected entry");
-        let (mut file, meta) = source.open(path)?;
+        let mut file = match (source.open(path)?, &member.link) {
+            (Node::Link(actual), Some(expected)) => {
+                ensure!(&actual == expected, "symlink target changed");
+                return Ok(());
+            }
+            (Node::File(file), None) => file,
+            _ => bail!("source type changed"),
+        };
+        let meta = file.metadata()?;
         ensure!(meta.is_dir() == member.dir, "source type changed");
         if member.dir {
             pending.extend(children(&file, path)?);
@@ -411,7 +499,10 @@ pub fn compare(input: impl Read, root: &Path) -> Result<()> {
     })?;
     ensure!(pending.is_empty(), "archive is missing source entries");
     for (path, before) in checked {
-        unchanged(&before, &source.open(&path)?.1)?;
+        let Node::File(file) = source.open(&path)? else {
+            bail!("source type changed")
+        };
+        unchanged(&before, &file.metadata()?)?;
     }
     Ok(())
 }
@@ -534,14 +625,35 @@ mod tests {
     }
 
     #[test]
-    fn source_cannot_include_links_or_special_files() -> Result<()> {
+    fn never_restores_a_file_through_a_symlink() -> Result<()> {
+        let tmp = tempdir()?;
+        let mut tar = Builder::new(Vec::new());
+        let mut h = Header::new_gnu();
+        h.set_size(0);
+        h.set_mode(0o700);
+        h.set_mtime(0);
+        h.set_entry_type(EntryType::Directory);
+        tar.append_data(&mut h, "root", io::empty())?;
+        h.set_entry_type(EntryType::Symlink);
+        tar.append_link(&mut h, "root/link", tmp.path())?;
+        h.set_entry_type(EntryType::Regular);
+        h.set_link_name_literal(b"")?;
+        tar.append_data(&mut h, "root/link/escaped", io::empty())?;
+        let data = tar.into_inner()?;
+        assert!(restore(&data[..], &tmp.path().join("restored")).is_err());
+        assert!(!tmp.path().join("escaped").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_root_symlinks_hard_links_and_special_files() -> Result<()> {
         let tmp = tempdir()?;
         let file = tmp.path().join("file");
         let link = tmp.path().join("link");
         fs::write(&file, b"data")?;
         symlink(&file, &link)?;
         assert!(pack(&link, io::sink()).is_err());
-        assert!(pack(tmp.path(), io::sink()).is_err());
+        pack(tmp.path(), io::sink())?;
         fs::remove_file(&link)?;
         fs::hard_link(&file, &link)?;
         assert!(pack(&file, io::sink()).is_err());
