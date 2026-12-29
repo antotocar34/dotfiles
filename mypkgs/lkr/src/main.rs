@@ -32,7 +32,7 @@ enum Action {
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Remove plaintext only after decrypting and comparing the new archive.
-        #[arg(long)]
+        #[arg(short, long)]
         remove: bool,
         /// Use only a passphrase, bypassing the Touch ID profile.
         #[arg(long, conflicts_with_all = ["configured", "recipients"])]

@@ -78,7 +78,7 @@ fn verified_removal_then_restore_and_edit() {
     let bytes = vec![17; 210_001];
     fs::write(&path, &bytes).unwrap();
     t.run(
-        &["l", "my docs.private", "-R", "pub", "-i", "key", "--remove"],
+        &["l", "my docs.private", "-R", "pub", "-i", "key", "-r"],
         true,
     );
     assert!(!t.path("my docs.private").exists());
