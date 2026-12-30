@@ -101,6 +101,12 @@
               import inputs.nixpkgs-x86_64-darwin {
                 inherit system;
                 config.allowDeprecatedx86_64Darwin = true;
+                overlays = [
+                  (_final: prev: {
+                    # Backport age (1.4.0+) from nixos-unstable onto frozen nixpkgs-26.05-darwin.
+                    age = prev.callPackage "${inputs.nixpkgs}/pkgs/by-name/ag/age/package.nix" { };
+                  })
+                ];
               }
             else
               nixpkgs.legacyPackages.${system};

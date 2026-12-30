@@ -22,6 +22,12 @@ let
   pkgs = import nixpkgsInput {
     inherit system;
     config = lib.optionalAttrs isIntelMac { allowDeprecatedx86_64Darwin = true; };
+    overlays = lib.optionals isIntelMac [
+      (_final: prev: {
+        # Backport age (1.4.0+) from nixos-unstable onto frozen nixpkgs-26.05-darwin.
+        age = prev.callPackage "${inputs.nixpkgs}/pkgs/by-name/ag/age/package.nix" { };
+      })
+    ];
   };
   withPackages = input: packages: input // { packages = input.packages // { ${system} = packages; }; };
   hostInputs =
